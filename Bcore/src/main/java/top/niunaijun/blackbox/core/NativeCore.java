@@ -32,6 +32,25 @@ public class NativeCore {
 
     public static native void addIORule(String targetPath, String relocatePath);
 
+    /*
+     * Fortify stealth engine (independent layers, flags in StealthManager).
+     */
+    public static native void setStealthFlags(int flags);
+
+    public static native void configureStealth(int flags,
+                                               String hostPkg,
+                                               String guestPkg,
+                                               String guestProcess,
+                                               String realGuestDataDir,
+                                               String fakeGuestDataDir,
+                                               String realGuestApkPath,
+                                               String fakeGuestApkPath,
+                                               String fakeGuestApkDir,
+                                               String hostDataDir,
+                                               String hostApkDir);
+
+    public static native void resetStealth();
+
     public static native void hideXposed();
 
     public static native boolean disableHiddenApi();

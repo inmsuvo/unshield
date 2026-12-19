@@ -38,6 +38,9 @@ Hook/FileSystemHook.cpp \
 Utils/VirtualSpoof.cpp \
 Utils/HexDump.cpp \
 Utils/AntiDetection.cpp \
+Utils/StealthConfig.cpp \
+Utils/ProcFsSanitizer.cpp \
+Hook/IdentityHook.cpp \
 Hook/VMClassLoaderHook.cpp \
 Hook/UnixFileSystemHook.cpp \
 Hook/BinderHook.cpp \

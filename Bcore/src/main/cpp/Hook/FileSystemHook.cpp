@@ -3,6 +3,8 @@
 #include "Log.h"
 #include "xdl.h"
 #include "Dobby/dobby.h"
+#include "Utils/ProcFsSanitizer.h"
+#include "Utils/StealthConfig.h"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -29,6 +31,7 @@ static int (*orig_openat_2)(int dirfd, const char *pathname, int flags) = nullpt
 static int (*orig_creat)(const char *pathname, mode_t mode) = nullptr;
 static int (*orig_creat64)(const char *pathname, mode_t mode) = nullptr;
 static FILE *(*orig_fopen)(const char *pathname, const char *mode) = nullptr;
+static FILE *(*orig_fopen64)(const char *pathname, const char *mode) = nullptr;
 static int (*orig_stat)(const char *pathname, struct stat *statbuf) = nullptr;
 static int (*orig_stat64)(const char *pathname, struct stat64 *statbuf) = nullptr;
 static int (*orig_lstat)(const char *pathname, struct stat *statbuf) = nullptr;
@@ -80,6 +83,30 @@ static bool should_block_original(const char *pathname) {
     return is_blocked_problematic_path(pathname) || is_antidetection_blocked_path(pathname);
 }
 
+/*
+ * Procfs stealth interception.
+ * Returns true and writes a sanitized virtual fd into outFd when pathname
+ * points to a self procfs identity file (maps/status/comm/stat/environ/...).
+ * Returns false to let the normal redirect path run.
+ */
+static bool intercept_virtual_proc(const char *pathname, int dirfd, int flags, int *outFd) {
+    if (outFd) *outFd = -1;
+    if (!pathname || !StealthConfig::flags()) return false;
+    if ((flags & O_ACCMODE) != O_RDONLY) return false;
+
+    ProcKind kind = ProcKind::None;
+    std::string resolved;
+    if (!ProcFsSanitizer::classify(pathname, dirfd, &kind, &resolved)) {
+        return false;
+    }
+    int vfd = ProcFsSanitizer::makeVirtualFd(kind, resolved);
+    if (vfd < 0) {
+        return false; // fall through to the real proc file
+    }
+    if (outFd) *outFd = vfd;
+    return true;
+}
+
 static bool needs_open_mode(int flags) {
     if ((flags & O_CREAT) != 0) return true;
 #ifdef O_TMPFILE
@@ -102,6 +129,10 @@ static int new_open(const char *pathname, int flags, ...) {
         errno = ENOENT;
         return -1;
     }
+    {
+        int vfd = -1;
+        if (intercept_virtual_proc(pathname, AT_FDCWD, flags, &vfd)) return vfd;
+    }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
     return hasMode ? orig_open(usePath, flags, mode) : orig_open(usePath, flags);
@@ -120,6 +151,10 @@ static int new_open64(const char *pathname, int flags, ...) {
     if (should_block_original(pathname)) {
         errno = ENOENT;
         return -1;
+    }
+    {
+        int vfd = -1;
+        if (intercept_virtual_proc(pathname, AT_FDCWD, flags, &vfd)) return vfd;
     }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
@@ -140,6 +175,10 @@ static int new_openat(int dirfd, const char *pathname, int flags, ...) {
         errno = ENOENT;
         return -1;
     }
+    {
+        int vfd = -1;
+        if (intercept_virtual_proc(pathname, dirfd, flags, &vfd)) return vfd;
+    }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
     return hasMode ? orig_openat(dirfd, usePath, flags, mode) : orig_openat(dirfd, usePath, flags);
@@ -159,6 +198,10 @@ static int new_openat64(int dirfd, const char *pathname, int flags, ...) {
         errno = ENOENT;
         return -1;
     }
+    {
+        int vfd = -1;
+        if (intercept_virtual_proc(pathname, dirfd, flags, &vfd)) return vfd;
+    }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
     return hasMode ? orig_openat64(dirfd, usePath, flags, mode) : orig_openat64(dirfd, usePath, flags);
@@ -170,6 +213,10 @@ static int new_open_2(const char *pathname, int flags) {
         errno = ENOENT;
         return -1;
     }
+    {
+        int vfd = -1;
+        if (intercept_virtual_proc(pathname, AT_FDCWD, flags, &vfd)) return vfd;
+    }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
     return orig_open_2(usePath, flags);
@@ -180,6 +227,10 @@ static int new_openat_2(int dirfd, const char *pathname, int flags) {
     if (should_block_original(pathname)) {
         errno = ENOENT;
         return -1;
+    }
+    {
+        int vfd = -1;
+        if (intercept_virtual_proc(pathname, dirfd, flags, &vfd)) return vfd;
     }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
@@ -214,9 +265,26 @@ static FILE *new_fopen(const char *pathname, const char *mode) {
         errno = ENOENT;
         return nullptr;
     }
+    if (FILE *fp = ProcFsSanitizer::openVirtualFopen(pathname, mode, AT_FDCWD)) {
+        return fp;
+    }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
     return orig_fopen(usePath, mode);
+}
+
+static FILE *new_fopen64(const char *pathname, const char *mode) {
+    if (!orig_fopen64) { errno = ENOSYS; return nullptr; }
+    if (should_block_original(pathname)) {
+        errno = ENOENT;
+        return nullptr;
+    }
+    if (FILE *fp = ProcFsSanitizer::openVirtualFopen(pathname, mode, AT_FDCWD)) {
+        return fp;
+    }
+    std::string red = IO::redirectPathCopy(pathname);
+    const char *usePath = red.empty() ? pathname : red.c_str();
+    return orig_fopen64(usePath, mode);
 }
 
 static int new_stat(const char *pathname, struct stat *statbuf) {
@@ -566,6 +634,7 @@ void FileSystemHook::init() {
     hook_once(handle, hooked, "creat",      (void *) new_creat,      (void **) &orig_creat);
     hook_once(handle, hooked, "creat64",    (void *) new_creat64,    (void **) &orig_creat64);
     hook_once(handle, hooked, "fopen",      (void *) new_fopen,      (void **) &orig_fopen);
+    hook_once(handle, hooked, "fopen64",    (void *) new_fopen64,    (void **) &orig_fopen64);
     hook_once(handle, hooked, "stat",       (void *) new_stat,       (void **) &orig_stat);
     hook_once(handle, hooked, "stat64",     (void *) new_stat64,     (void **) &orig_stat64);
     hook_once(handle, hooked, "lstat",      (void *) new_lstat,      (void **) &orig_lstat);

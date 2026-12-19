@@ -84,6 +84,7 @@ import unshield.suvo.app.FortifyExecutors
 import unshield.suvo.app.pvm.PvmEngine
 import unshield.suvo.app.pvm.PvmFridaManager
 import unshield.suvo.app.pvm.PvmInspector
+import top.niunaijun.blackbox.core.stealth.StealthManager
 import unshield.suvo.app.pvm.PvmLogBus
 import unshield.suvo.app.repack.DexEditorSession
 import kotlinx.coroutines.delay
@@ -1747,6 +1748,8 @@ runningCount: Int
 	var entries by remember { mutableStateOf<List<File>>(emptyList()) }
 	var totalBytes by remember { mutableStateOf(0L) }
 	var hideRoot by remember { mutableStateOf(PvmEngine.isHideRoot(ctx)) }
+	var stealthMaster by remember { mutableStateOf(StealthManager.isMasterEnabled(ctx)) }
+	var stealthTick by remember { mutableStateOf(0) }
 	
 	var selectionMode by remember { mutableStateOf(false) }
 	var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1943,6 +1946,60 @@ runningCount: Int
 					PvmEngine.setHideRoot(ctx, enabled)
 				}
 				)
+			}
+		}
+		
+		Surface(
+		modifier = Modifier.fillMaxWidth(),
+		shape = RoundedCornerShape(FortifyUi.rMd),
+		color = FortifyUi.cSurface,
+		border = BorderStroke(1.dp, FortifyUi.cBorder)
+		) {
+			Column(
+			modifier = Modifier
+			.fillMaxWidth()
+			.padding(FortifyUi.cardPad),
+			verticalArrangement = Arrangement.spacedBy(6.dp)
+			) {
+				Text(
+				text = "STEALTH / ANTI-DETECTION",
+				color = FortifyUi.cBone,
+				style = MaterialTheme.typography.labelSmall,
+				fontFamily = FortifyMonoFont,
+				fontWeight = FontWeight.Bold
+				)
+				Text(
+				text = "Independent layers. Changes apply on next app launch.",
+				color = FortifyUi.cTextDim,
+				style = MaterialTheme.typography.bodySmall
+				)
+				FortifyCheckToggle(
+				label = "Master Stealth Engine (all layers)",
+				checked = stealthMaster,
+				modifier = Modifier.fillMaxWidth(),
+				onChange = { enabled ->
+					stealthMaster = enabled
+					StealthManager.setMasterEnabled(ctx, enabled)
+					stealthTick++
+				}
+				)
+				FortifyDivider()
+				StealthManager.OPTION_LABELS.forEach { entry ->
+					val key = entry[0]
+					val label = entry[1]
+					val checked = remember(stealthTick, stealthMaster) {
+						StealthManager.isEnabled(ctx, key)
+					}
+					FortifyCheckToggle(
+					label = label,
+					checked = checked,
+					modifier = Modifier.fillMaxWidth(),
+					onChange = { enabled ->
+						StealthManager.setEnabled(ctx, key, enabled)
+						stealthTick++
+					}
+					)
+				}
 			}
 		}
 		

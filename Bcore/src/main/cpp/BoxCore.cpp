@@ -13,6 +13,9 @@
 #include <Hook/BinderHook.h>
 #include <Hook/DexFileHook.h>
 #include <Hook/RuntimeHook.h>
+#include "Hook/IdentityHook.h"
+#include "Utils/StealthConfig.h"
+#include "Utils/ProcFsSanitizer.h"
 #include "Utils/HexDump.h"
 #include "hidden_api.h"
 
@@ -74,6 +77,7 @@ void nativeHook(JNIEnv *env) {
     BaseHook::init(env);
     UnixFileSystemHook::init(env);
     FileSystemHook::init();
+    IdentityHook::init();
     VMClassLoaderHook::init(env);
 
     BinderHook::init(env);
@@ -113,6 +117,46 @@ void enableIO(JNIEnv *env, jclass clazz) {
     nativeHook(env);
 }
 
+static std::string jstr(JNIEnv *env, jstring value) {
+    if (!value) return std::string();
+    const char *chars = env->GetStringUTFChars(value, nullptr);
+    if (!chars) return std::string();
+    std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
+void setStealthFlags(JNIEnv *env, jclass clazz, jint flags) {
+    StealthConfig::setFlags((int) flags);
+    ALOGD("Stealth flags set to 0x%x", (int) flags);
+}
+
+void configureStealth(JNIEnv *env, jclass clazz, jint flags,
+                      jstring hostPkg, jstring guestPkg, jstring guestProcess,
+                      jstring realGuestDataDir, jstring fakeGuestDataDir,
+                      jstring realGuestApkPath, jstring fakeGuestApkPath,
+                      jstring fakeGuestApkDir, jstring hostDataDir, jstring hostApkDir) {
+    StealthIdentity id;
+    id.hostPkg = jstr(env, hostPkg);
+    id.guestPkg = jstr(env, guestPkg);
+    id.guestProcess = jstr(env, guestProcess);
+    id.realGuestDataDir = jstr(env, realGuestDataDir);
+    id.fakeGuestDataDir = jstr(env, fakeGuestDataDir);
+    id.realGuestApkPath = jstr(env, realGuestApkPath);
+    id.fakeGuestApkPath = jstr(env, fakeGuestApkPath);
+    id.fakeGuestApkDir = jstr(env, fakeGuestApkDir);
+    id.hostDataDir = jstr(env, hostDataDir);
+    id.hostApkDir = jstr(env, hostApkDir);
+    StealthConfig::setIdentity(id);
+    StealthConfig::setFlags((int) flags);
+    ALOGD("Stealth configured: flags=0x%x host=%s guest=%s", (int) flags,
+          id.hostPkg.c_str(), id.guestPkg.c_str());
+}
+
+void resetStealth(JNIEnv *env, jclass clazz) {
+    StealthConfig::reset();
+}
+
 bool disableHiddenApi(JNIEnv *env, jclass clazz) {
     ALOGD("set disableHiddenApi");
     if(!disable_hidden_api(env)){
@@ -138,6 +182,11 @@ static JNINativeMethod gMethods[] = {
         {"addIORule",  "(Ljava/lang/String;Ljava/lang/String;)V", (void *) addIORule},
         {"enableIO",   "()V",                                     (void *) enableIO},
         {"init",       "(I)V",                                    (void *) init},
+        {"setStealthFlags", "(I)V",                               (void *) setStealthFlags},
+        {"configureStealth",
+         "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                                                                  (void *) configureStealth},
+        {"resetStealth", "()V",                                   (void *) resetStealth},
 };
 
 int registerNativeMethods(JNIEnv *env, const char *className,

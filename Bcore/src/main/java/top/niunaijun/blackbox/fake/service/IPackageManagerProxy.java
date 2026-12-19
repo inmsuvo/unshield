@@ -26,6 +26,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
+import top.niunaijun.blackbox.core.stealth.StealthManager;
 import top.niunaijun.blackbox.fake.FakeCore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -129,6 +130,15 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
     private static boolean isHiddenStealthPackage(String pkg) {
         if (pkg == null || pkg.isEmpty()) return false;
+        try {
+            android.content.Context ctx = BlackBoxCore.getContext();
+            if (ctx != null) {
+                if (!top.niunaijun.blackbox.core.stealth.StealthManager.isPackageFilterEnabled(ctx)) {
+                    return false;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         String host = BlackBoxCore.getHostPkg();
         if (host != null && host.equals(pkg)) return true;
         String lower = pkg.toLowerCase(java.util.Locale.ROOT);
@@ -183,6 +193,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(packageName, flags, BlackBoxCore.getUserId());
             if (packageInfo != null) {
                 IOCore.get().applySpoofedApkPaths(packageInfo.applicationInfo);
+                StealthManager.sanitizeApplicationInfo(packageInfo.applicationInfo);
                 
                 if (packageInfo.requestedPermissions != null && packageInfo.requestedPermissionsFlags != null) {
                     for (int i = 0; i < packageInfo.requestedPermissions.length; i++) {
@@ -307,6 +318,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 for (ApplicationInfo ai : guestApps) {
                     if (ai != null && ai.packageName != null && !isHiddenStealthPackage(ai.packageName)) {
                         IOCore.get().applySpoofedApkPaths(ai);
+                        StealthManager.sanitizeApplicationInfo(ai);
                         merged.put(ai.packageName, ai);
                     }
                 }
@@ -339,6 +351,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 for (PackageInfo pi : guestPkgs) {
                     if (pi != null && pi.packageName != null && !isHiddenStealthPackage(pi.packageName)) {
                         IOCore.get().applySpoofedApkPaths(pi.applicationInfo);
+                        StealthManager.sanitizeApplicationInfo(pi.applicationInfo);
                         merged.put(pi.packageName, pi);
                     }
                 }
@@ -368,6 +381,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             ApplicationInfo applicationInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, BlackBoxCore.getUserId());
             if (applicationInfo != null) {
                 IOCore.get().applySpoofedApkPaths(applicationInfo);
+                StealthManager.sanitizeApplicationInfo(applicationInfo);
                 return applicationInfo;
             }
             if (AppSystemEnv.isOpenPackage(packageName)) {

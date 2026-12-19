@@ -67,6 +67,7 @@ import top.niunaijun.blackbox.core.IBActivityThread;
 import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
+import top.niunaijun.blackbox.core.stealth.StealthManager;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.entity.am.ReceiverData;
@@ -455,6 +456,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         NativeCore.init(Build.VERSION.SDK_INT);
         assert packageContext != null;
         IOCore.get().enableRedirect(packageContext);
+        StealthManager.configureNative(packageContext, packageName, processName, applicationInfo);
+        StealthManager.sanitizeApplicationInfo(applicationInfo);
+        try {
+            BRLoadedApk.get(loadedApk)._set_mApplicationInfo(applicationInfo);
+        } catch (Throwable ignored) {
+        }
         applySpoofedApkPathToLoadedApk(loadedApk, applicationInfo);
 
         AppBindData bindData = new AppBindData();
