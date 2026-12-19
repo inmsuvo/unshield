@@ -1,0 +1,56 @@
+name: Cleanup Old Artifacts
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'   # har 6 ghante
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete all artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
+            --jq '.artifacts[].id' > artifacts.txt
+
+          echo "Found $(wc -l < artifacts.txt) artifacts"
+
+          OK=0; FAIL=0
+          while read -r ID; do
+            if gh api -X DELETE "repos/$REPO/actions/artifacts/$ID" --silent; then
+              OK=$((OK + 1))
+            else
+              FAIL=$((FAIL + 1))
+              echo "Failed artifact: $ID"
+            fi
+          done < artifacts.txt
+          echo "Artifacts deleted: $OK | Failed: $FAIL"
+
+      - name: Delete all old workflow runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPO/actions/runs?per_page=100&status=completed" \
+            --jq '.workflow_runs[].id' > runs.txt
+
+          echo "Found $(wc -l < runs.txt) completed runs"
+
+          OK=0; FAIL=0
+          while read -r ID; do
+            if gh api -X DELETE "repos/$REPO/actions/runs/$ID" --silent; then
+              OK=$((OK + 1))
+            else
+              FAIL=$((FAIL + 1))
+              echo "Failed run: $ID"
+            fi
+          done < runs.txt
+          echo "Runs deleted: $OK | Failed: $FAIL"

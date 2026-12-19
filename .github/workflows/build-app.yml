@@ -1,0 +1,214 @@
+name: Build Unshield app
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/ndk /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Accept licenses + install build-tools + platform
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          yes | sdkmanager "platform-tools" "build-tools;34.0.0" "platforms;android-34" "platforms;android-35"
+
+      - name: Set up NDK (stock or OLLVM)
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+          add-to-path: true
+
+      - name: Optional OLLVM / Amice NDK overlay
+        env:
+          OLLVM_NDK_URL: ${{ secrets.OLLVM_NDK_URL || 'https://github.com/fuqiuluo/amice/releases/download/v0.1.6-beta.2/amice-android-ndk-r30-linux-x86_64.tar.gz' }}
+        run: |
+          if [ -z "$OLLVM_NDK_URL" ]; then
+            echo "No OLLVM_NDK_URL — building with stock NDK"
+            echo "USE_OLLVM=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          mkdir -p "$HOME/ollvm-ndk"
+          curl -fL "$OLLVM_NDK_URL" -o /tmp/ollvm-ndk.archive
+          tar -xf /tmp/ollvm-ndk.archive -C "$HOME/ollvm-ndk" 2>/dev/null \
+            || unzip -q /tmp/ollvm-ndk.archive -d "$HOME/ollvm-ndk"
+          rm -f /tmp/ollvm-ndk.archive
+
+          AMICE_SO="$(find "$HOME/ollvm-ndk" -maxdepth 4 -name 'libamice.so' -type f | head -n 1 || true)"
+          NDK_BUILD_BIN="$(find "$HOME/ollvm-ndk" -maxdepth 4 -name 'ndk-build' -type f | head -n 1 || true)"
+
+          if [ -n "$NDK_BUILD_BIN" ]; then
+            NDK_DIR="$(dirname "$NDK_BUILD_BIN")"
+            chmod +x "$NDK_BUILD_BIN"
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+            echo "NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+            echo "$NDK_DIR" >> "$GITHUB_PATH"
+          fi
+
+          if [ -n "$AMICE_SO" ]; then
+            LLVM_LIB_DIR="$(find "$HOME/ollvm-ndk" -maxdepth 4 -name 'llvm-lib' -type d | head -n 1 || true)"
+            echo "AMICE_PLUGIN=$AMICE_SO" >> "$GITHUB_ENV"
+            echo "USE_OLLVM=0" >> "$GITHUB_ENV"
+            if [ -n "$LLVM_LIB_DIR" ]; then
+              echo "LD_LIBRARY_PATH=$LLVM_LIB_DIR:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+            fi
+            {
+              echo "AMICE_STRING_ENCRYPTION=true"
+              echo "AMICE_LOWER_SWITCH=true"
+              echo "AMICE_FLATTEN=true"
+              echo "AMICE_INDIRECT_BRANCH=true"
+              echo "AMICE_INDIRECT_CALL=true"
+              echo "AMICE_MBA=true"
+              echo "AMICE_SPLIT_BASIC_BLOCK=false"
+              echo "AMICE_BOGUS_CONTROL_FLOW=false"
+              echo "AMICE_ALIAS_ACCESS=false"
+              echo "AMICE_FUNCTION_WRAPPER=false"
+              echo "AMICE_PANIC_POLICY=skip"
+            } >> "$GITHUB_ENV"
+          else
+            echo "USE_OLLVM=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build native memory scanner engine (all 4 ABIs)
+        run: |
+          export USE_OLLVM="${USE_OLLVM:-0}"
+          ndk-build NDK_PROJECT_PATH=. \
+            APP_BUILD_SCRIPT=jni/Android.mk \
+            NDK_APPLICATION_MK=jni/Application.mk \
+            AMICE_PLUGIN="${AMICE_PLUGIN:-}" \
+            -j$(nproc)
+
+      - name: Strip non-dynamic symbols from native library
+        run: |
+          STRIP_BIN="$(find "${ANDROID_NDK_HOME:-${NDK_ROOT:-/usr/local/lib/android/sdk/ndk}}" -name 'llvm-strip' 2>/dev/null | head -n 1 || true)"
+          if [ -n "$STRIP_BIN" ] && [ -x "$STRIP_BIN" ]; then
+            for so in libs/*/libfortifyscan.so; do
+              [ -f "$so" ] && "$STRIP_BIN" --strip-all --remove-section=.comment --remove-section=.note.android.ident --remove-section=.note.gnu.build-id "$so" || true
+            done
+          fi
+
+      - name: Bundle libfortifyscan.so into jniLibs
+        run: |
+          python3 - <<'PYEOF'
+          import glob, os, struct
+
+          KEEP_TYPES = {0, 3, 4, 5, 6, 9, 11, 0x6ffffff6}
+
+          def obfuscate_elf(data: bytes) -> bytes:
+              if len(data) < 64 or data[:4] != b'\x7fELF':
+                  return data
+              ei_class, ei_data = data[4], data[5]
+              if ei_data != 1 or ei_class not in (1, 2):
+                  return data
+              out = bytearray(data)
+              if ei_class == 1:
+                  shoff = struct.unpack_from('<I', out, 32)[0]
+                  shent, shnum, shstr = struct.unpack_from('<HHH', out, 46)
+              else:
+                  shoff = struct.unpack_from('<Q', out, 40)[0]
+                  shent, shnum, shstr = struct.unpack_from('<HHH', out, 58)
+              if shoff <= 0 or shnum <= 0 or shent <= 0 or shoff + shnum * shent > len(out):
+                  return bytes(out)
+              out[7:16] = b'\x00' * 9
+              if 0 < shstr < shnum:
+                  sh = shoff + shstr * shent
+                  soff, ssz = struct.unpack_from('<II' if ei_class == 1 else '<QQ', out, sh + (16 if ei_class == 1 else 24))
+                  if 0 < soff and soff + ssz <= len(out):
+                      out[soff:soff + ssz] = b'\x00' * ssz
+              for i in range(shnum):
+                  sh = shoff + i * shent
+                  stype = struct.unpack_from('<I', out, sh + 4)[0]
+                  if stype == 7:
+                      noff, nsz = struct.unpack_from('<II' if ei_class == 1 else '<QQ', out, sh + (16 if ei_class == 1 else 24))
+                      if 0 < noff and noff + nsz <= len(out):
+                          out[noff:noff + nsz] = b'\x00' * nsz
+                  if i == shstr or stype in KEEP_TYPES:
+                      struct.pack_into('<I', out, sh, 0)
+                  else:
+                      out[sh:sh + shent] = b'\x00' * shent
+              return bytes(out)
+
+          for so_path in sorted(glob.glob('libs/*/libfortifyscan.so')):
+              abi = os.path.basename(os.path.dirname(so_path))
+              obf = obfuscate_elf(open(so_path, 'rb').read())
+              jni_dir = os.path.join('app/src/main/jniLibs', abi)
+              os.makedirs(jni_dir, exist_ok=True)
+              dst = os.path.join(jni_dir, 'libfortifyscan.so')
+              open(dst, 'wb').write(obf)
+              print(f'[JNI ELF OBF] {so_path} -> {dst} ({len(obf)} bytes)')
+          PYEOF
+          ls -R app/src/main/jniLibs
+
+      - name: Bundle frida-java-bridge JS helper (user imports own libfrida-gadget.so)
+        run: |
+          mkdir -p /tmp/frida_bridge_build app/src/main/assets
+          (
+            cd /tmp/frida_bridge_build
+            npm init -y >/dev/null 2>&1
+            npm install --no-audit --no-fund frida-java-bridge esbuild buffer
+            cat << 'JSEOF' > entry.js
+          import { Buffer } from 'buffer';
+          import Java from 'frida-java-bridge';
+          if (typeof globalThis.Buffer === 'undefined') globalThis.Buffer = Buffer;
+          globalThis.Java = Java;
+          JSEOF
+            npx esbuild entry.js --bundle --format=iife --platform=browser --target=es2020 --define:global=globalThis --outfile=frida_java_bridge.js
+          )
+          cp /tmp/frida_bridge_build/frida_java_bridge.js app/src/main/assets/frida_java_bridge.js
+          ls -lh app/src/main/assets/frida_java_bridge.js
+
+      - name: Clean temporary NDK & npm build caches before Gradle
+        run: |
+          rm -rf "$HOME/ollvm-ndk" obj libs /tmp/frida_bridge_build
+          df -h /
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Run JVM unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon
+
+      - name: Build 5 Release APKs (4 ABIs + Universal)
+        run: gradle assembleRelease --no-daemon
+
+      - name: List generated ABI APKs
+        run: ls -lh app/build/outputs/apk/release/*.apk
+
+      - name: Upload Universal APK to Devs Storage
+        run: |
+          APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*universal*.apk' | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "Universal APK not found!"
+            exit 1
+          fi
+          echo "Uploading: $APK"
+          curl --fail-with-body --silent --show-error \
+            -H "x-api-key: 1002043335555105:7LPayBjWfch2QB9SZ05RpTgKhZm6-iYY" \
+            -H "X-File-Name: $(basename "$APK")" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            -H "X-Share: false" \
+            --data-binary "@$APK" \
+            https://storage.devs.li/set
+          echo ""

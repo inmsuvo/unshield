@@ -1,0 +1,1012 @@
+package unshield.suvo.app.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.app.Activity
+import android.content.Context
+import android.net.VpnService
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import unshield.suvo.app.mitm.MitmProxyEngine
+import unshield.suvo.app.mitm.MitmVpnService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class MitmFilter(val label: String) {
+    ALL("ALL"),
+    HTTPS("HTTPS"),
+    HTTP("HTTP"),
+    JSON("JSON"),
+    ERR("ERR")
+}
+
+@Composable
+fun MitmWorkspaceScreen() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val engine = remember(ctx) { MitmProxyEngine.getInstance(ctx) }
+
+    var isRunning by remember { mutableStateOf(engine.isRunning()) }
+    var vpnActive by remember { mutableStateOf(MitmVpnService.isVpnActive()) }
+    var portText by remember { mutableStateOf(engine.port.toString()) }
+    var decryptHttps by remember { mutableStateOf(engine.isDecryptHttps) }
+    var autoBypass by remember { mutableStateOf(engine.isAutoBypassPinned) }
+    var bypassedCount by remember { mutableIntStateOf(engine.bypassedHostCount) }
+
+    val vpnPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: MitmProxyEngine.DEFAULT_PORT
+            MitmVpnService.start(ctx, portNum)
+            vpnActive = true
+            isRunning = true
+            Toast.makeText(ctx, "Local VPN Proxy connected (127.0.0.1:$portNum)", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(ctx, "VPN permission cancelled", Toast.LENGTH_SHORT).show()
+        }
+    }
+    var activeConns by remember { mutableIntStateOf(engine.activeConnectionCount) }
+    var totalCaptured by remember { mutableLongStateOf(engine.totalCapturedCount) }
+    var lastError by remember { mutableStateOf(engine.lastError) }
+    var flows by remember { mutableStateOf(engine.flowsSnapshot) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(MitmFilter.ALL) }
+    var selectedFlow by remember { mutableStateOf<MitmProxyEngine.HttpFlow?>(null) }
+    var showCaDialog by remember { mutableStateOf(false) }
+    var caFingerprint by remember { mutableStateOf("Loading...") }
+    var busyCa by remember { mutableStateOf(false) }
+    var busyToggle by remember { mutableStateOf(false) }
+
+    // Poll proxy revision cleanly on background ticks
+    LaunchedEffect(engine) {
+        var lastRev = -1L
+        while (true) {
+            val rev = engine.revision
+            val runningNow = engine.isRunning()
+            val vpnNow = MitmVpnService.isVpnActive()
+            val connsNow = engine.activeConnectionCount
+            if (rev != lastRev || runningNow != isRunning || vpnNow != vpnActive || connsNow != activeConns) {
+                lastRev = rev
+                isRunning = runningNow
+                vpnActive = vpnNow
+                activeConns = connsNow
+                totalCaptured = engine.totalCapturedCount
+                lastError = engine.lastError
+                decryptHttps = engine.isDecryptHttps
+                autoBypass = engine.isAutoBypassPinned
+                bypassedCount = engine.bypassedHostCount
+                flows = engine.flowsSnapshot
+            }
+            delay(500)
+        }
+    }
+
+    LaunchedEffect(showCaDialog) {
+        if (showCaDialog) {
+            caFingerprint = withContext(Dispatchers.IO) {
+                engine.certAuthority.caSha256Fingerprint
+            }
+        }
+    }
+
+    val exportCaLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-x509-ca-cert")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val err = try {
+                    engine.certAuthority.exportCaCertToUri(ctx, uri)
+                    null
+                } catch (t: Throwable) {
+                    t.message ?: "Export failed"
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        ctx,
+                        if (err == null) "Fortify Debug CA exported (.crt)" else "CA export error: $err",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val snapshot = flows
+            scope.launch(Dispatchers.IO) {
+                val err = try {
+                    val json = MitmProxyEngine.exportFlowsAsJson(snapshot)
+                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(StandardCharsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot open output stream")
+                    null
+                } catch (t: Throwable) {
+                    t.message ?: "Export failed"
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        ctx,
+                        if (err == null) "Exported ${snapshot.size} flows to JSON" else "Export error: $err",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val filteredFlows = remember(flows, searchQuery, activeFilter) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        flows.filter { f ->
+            val matchFilter = when (activeFilter) {
+                MitmFilter.ALL -> true
+                MitmFilter.HTTPS -> f.scheme.equals("https", true) || f.scheme.equals("tunnel", true)
+                MitmFilter.HTTP -> f.scheme.equals("http", true)
+                MitmFilter.JSON -> f.contentType.lowercase(Locale.US).contains("json")
+                MitmFilter.ERR -> f.error.isNotEmpty() || f.statusCode >= 400 || f.statusCode == 0
+            }
+            if (!matchFilter) return@filter false
+            if (q.isEmpty()) return@filter true
+            f.appName.lowercase(Locale.US).contains(q) ||
+                f.appPackage.lowercase(Locale.US).contains(q) ||
+                f.host.lowercase(Locale.US).contains(q) ||
+                f.path.lowercase(Locale.US).contains(q) ||
+                f.method.lowercase(Locale.US).contains(q) ||
+                f.statusCode.toString().contains(q) ||
+                f.contentType.lowercase(Locale.US).contains(q)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(FortifyUi.cBg),
+        contentPadding = PaddingValues(horizontal = FortifyUi.padH, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Proxy Control Panel
+        item(key = "mitm_control") {
+            FortifySectionPanel(
+                title = "Local MITM Proxy",
+                tag = if (isRunning) "127.0.0.1:${engine.port}" else "STOPPED"
+            ) {
+                // Status Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(if (isRunning) FortifyUi.cGreen else FortifyUi.cTextMuted)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isRunning) "Listening on 127.0.0.1:${engine.port}" else "Loopback proxy idle",
+                            color = FortifyUi.cBone,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
+                    Text(
+                        text = "$totalCaptured req · $activeConns active",
+                        color = FortifyUi.cTextDim,
+                        fontSize = 11.sp,
+                        fontFamily = FortifyMonoFont
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // Port + Start/Stop uniform row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FortifyTextField(
+                        value = portText,
+                        onValueChange = { input ->
+                            val digits = input.filter { it.isDigit() }.take(5)
+                            portText = digits
+                        },
+                        label = "Port",
+                        placeholder = "8888",
+                        enabled = !isRunning,
+                        singleLine = true,
+                        monospace = true,
+                        modifier = Modifier.width(108.dp)
+                    )
+
+                    if (isRunning) {
+                        FortifyDangerBtn(
+                            label = "Stop Proxy",
+                            icon = Icons.Filled.Stop,
+                            height = 48.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (MitmVpnService.isVpnActive()) MitmVpnService.stop(ctx)
+                                engine.stop()
+                                vpnActive = false
+                                isRunning = false
+                            }
+                        )
+                    } else {
+                        FortifyPrimaryBtn(
+                            label = if (busyToggle) "Starting..." else "Start Proxy",
+                            icon = Icons.Filled.PlayArrow,
+                            enabled = !busyToggle,
+                            height = 48.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (busyToggle) return@FortifyPrimaryBtn
+                                val portNum = portText.toIntOrNull() ?: MitmProxyEngine.DEFAULT_PORT
+                                if (portNum !in 1024..65535) {
+                                    Toast.makeText(ctx, "Choose a port between 1024 and 65535", Toast.LENGTH_SHORT).show()
+                                    return@FortifyPrimaryBtn
+                                }
+                                portText = portNum.toString()
+                                busyToggle = true
+                                scope.launch(Dispatchers.IO) {
+                                    val err = engine.start(portNum, decryptHttps)
+                                    withContext(Dispatchers.Main) {
+                                        busyToggle = false
+                                        if (err != null) {
+                                            Toast.makeText(ctx, "Could not start proxy: $err", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            isRunning = true
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // 1-Tap Local VPN Proxy Connect (Android 10+)
+                if (vpnActive) {
+                    FortifyDangerBtn(
+                        label = "Disconnect Local VPN Proxy",
+                        icon = Icons.Filled.VpnKeyOff,
+                        height = 42.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            MitmVpnService.stop(ctx)
+                            vpnActive = false
+                            Toast.makeText(ctx, "Local VPN Proxy disconnected", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                } else {
+                    FortifySecondaryBtn(
+                        label = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Connect Device via Local VPN Proxy" else "Local VPN Proxy (Android 10+)",
+                        icon = Icons.Filled.VpnLock,
+                        height = 42.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                                Toast.makeText(ctx, "Local VPN HTTP Proxy needs Android 10+. Use Wi-Fi Proxy 127.0.0.1:$portText.", Toast.LENGTH_LONG).show()
+                                return@FortifySecondaryBtn
+                            }
+                            val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: MitmProxyEngine.DEFAULT_PORT
+                            portText = portNum.toString()
+                            val prep = VpnService.prepare(ctx)
+                            if (prep != null) {
+                                vpnPermLauncher.launch(prep)
+                            } else {
+                                MitmVpnService.start(ctx, portNum)
+                                vpnActive = true
+                                isRunning = true
+                                Toast.makeText(ctx, "Local VPN Proxy connected (127.0.0.1:$portNum)", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Smart Auto-Bypass Pinned / Non-TLS Hosts toggle
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(FortifyUi.rMd),
+                    color = FortifyUi.cSurfaceAlt
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !autoBypass
+                                autoBypass = next
+                                engine.isAutoBypassPinned = next
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Smart Auto-Bypass Pinned Hosts",
+                                color = FortifyUi.cBone,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (bypassedCount > 0) "$bypassedCount host(s) auto-tunnelled · tap Reset to retry MITM"
+                                else "Auto-tunnels hosts that reject Debug CA or use non-TLS TCP",
+                                color = FortifyUi.cTextMuted,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (bypassedCount > 0) {
+                            TextButton(onClick = {
+                                engine.clearBypassedHosts()
+                                bypassedCount = 0
+                                Toast.makeText(ctx, "Cleared bypassed hosts", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Reset", color = FortifyUi.cAccent, fontSize = 12.sp)
+                            }
+                        }
+                        Switch(
+                            checked = autoBypass,
+                            onCheckedChange = { next ->
+                                autoBypass = next
+                                engine.isAutoBypassPinned = next
+                            }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // HTTPS Decrypt toggle row
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(FortifyUi.rMd),
+                    color = FortifyUi.cSurfaceAlt
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !decryptHttps
+                                decryptHttps = next
+                                engine.isDecryptHttps = next
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Decrypt HTTPS (Local Debug CA)",
+                                color = FortifyUi.cBone,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (decryptHttps)
+                                    "MITM active — signs per-host TLS certs with Fortify CA"
+                                else
+                                    "Tunnel only — passes encrypted TLS through without decryption",
+                                color = FortifyUi.cTextDim,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = decryptHttps,
+                            onCheckedChange = {
+                                decryptHttps = it
+                                engine.isDecryptHttps = it
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = FortifyUi.cOnAccent,
+                                checkedTrackColor = FortifyUi.cAccent,
+                                checkedBorderColor = Color.Transparent,
+                                uncheckedThumbColor = FortifyUi.cTextDim,
+                                uncheckedTrackColor = FortifyUi.cSurface,
+                                uncheckedBorderColor = FortifyUi.cBorderHi
+                            )
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Uniform 2x2 action grid
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MitmActionBtn(
+                        label = "Export CA (.crt)",
+                        icon = Icons.Filled.Security,
+                        modifier = Modifier.weight(1f),
+                        onClick = { exportCaLauncher.launch("fortify_debug_ca.crt") }
+                    )
+                    MitmActionBtn(
+                        label = "Copy Address",
+                        icon = Icons.Filled.ContentCopy,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val addr = "127.0.0.1:${portText.toIntOrNull() ?: MitmProxyEngine.DEFAULT_PORT}"
+                            copyToClipboard(ctx, "Fortify Proxy", addr)
+                            Toast.makeText(ctx, "Copied $addr", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MitmActionBtn(
+                        label = "CA & Setup",
+                        icon = Icons.Filled.Info,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showCaDialog = true }
+                    )
+                    MitmActionBtn(
+                        label = "Export JSON",
+                        icon = Icons.Filled.Download,
+                        enabled = flows.isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            exportJsonLauncher.launch("fortify_mitm_flows_${System.currentTimeMillis()}.json")
+                        }
+                    )
+                }
+
+                if (lastError.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    FortifyStatusBanner(text = lastError, tone = FortifyBannerTone.ERROR)
+                }
+            }
+        }
+
+        // 2. Filter & Search Bar
+        item(key = "mitm_filters") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FortifySearchField(
+                    value = searchQuery,
+                    placeholder = "Filter app, host, path, method, status...",
+                    onValueChange = { searchQuery = it }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MitmFilter.entries.forEach { f ->
+                            FortifySegmentChip(
+                                label = f.label,
+                                selected = activeFilter == f,
+                                onClick = { activeFilter = f }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+
+                    Surface(
+                        onClick = {
+                            engine.clearFlows()
+                            flows = emptyList()
+                        },
+                        enabled = flows.isNotEmpty(),
+                        shape = RoundedCornerShape(FortifyUi.rPill),
+                        color = FortifyUi.cSurface,
+                        border = BorderStroke(1.dp, FortifyUi.cBorder),
+                        modifier = Modifier.height(FortifyUi.chipH)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.DeleteSweep,
+                                contentDescription = "Clear",
+                                tint = if (flows.isNotEmpty()) FortifyUi.cDanger else FortifyUi.cTextMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Clear",
+                                color = if (flows.isNotEmpty()) FortifyUi.cBone else FortifyUi.cTextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Captured Traffic List
+        if (filteredFlows.isEmpty()) {
+            item(key = "mitm_empty") {
+                FortifyEmptyState(
+                    title = if (flows.isEmpty()) "No Captured Traffic" else "No Matching Flows",
+                    description = if (flows.isEmpty())
+                        "Start the loopback proxy and point your test app or device Wi-Fi proxy to 127.0.0.1:${portText.ifEmpty { "8888" }} to inspect HTTP/HTTPS requests."
+                    else
+                        "Try clearing your search query or switching the filter chip.",
+                    icon = Icons.Filled.SwapVert
+                )
+            }
+        } else {
+            items(filteredFlows, key = { it.id }) { flow ->
+                MitmFlowCard(flow = flow, onClick = { selectedFlow = flow })
+            }
+        }
+
+        item(key = "mitm_bottom_spacer") {
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    // Flow Detail Inspector Dialog
+    selectedFlow?.let { flow ->
+        MitmFlowDetailDialog(
+            flow = flow,
+            onDismiss = { selectedFlow = null },
+            onCopyCurl = {
+                val curl = MitmProxyEngine.buildCurlCommand(flow)
+                copyToClipboard(ctx, "cURL", curl)
+                Toast.makeText(ctx, "Copied cURL command", Toast.LENGTH_SHORT).show()
+            },
+            onOpenInSora = { title, body, mode ->
+                SoraEditorActivity.launch(
+                    ctx = ctx,
+                    title = title,
+                    subtitle = "${flow.method} ${flow.host}${flow.path}",
+                    content = body,
+                    mode = mode,
+                    onSave = { "Read-only capture preview" }
+                )
+            }
+        )
+    }
+
+    // CA Info & Setup Dialog
+    if (showCaDialog) {
+        FortifyDialogFrame(
+            title = "Local Debug CA & Setup",
+            tag = "127.0.0.1",
+            subtitle = "Authorized local debugging & QA proxy",
+            scrollable = true,
+            onDismiss = { showCaDialog = false },
+            actions = {
+                FortifyGhostBtn(
+                    label = if (busyCa) "Working..." else "Regenerate CA",
+                    enabled = !busyCa,
+                    onClick = {
+                        busyCa = true
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                engine.certAuthority.regenerateCa()
+                                val fp = engine.certAuthority.caSha256Fingerprint
+                                withContext(Dispatchers.Main) {
+                                    caFingerprint = fp
+                                    busyCa = false
+                                    Toast.makeText(ctx, "New Debug CA generated — re-export .crt", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (t: Throwable) {
+                                withContext(Dispatchers.Main) {
+                                    busyCa = false
+                                    Toast.makeText(ctx, "Regenerate error: ${t.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                )
+                FortifyPrimaryBtn(
+                    label = "Done",
+                    height = 36.dp,
+                    onClick = { showCaDialog = false }
+                )
+            }
+        ) {
+            Text(
+                text = "CA SHA-256 FINGERPRINT",
+                color = FortifyUi.cTextDim,
+                fontSize = 10.sp,
+                fontFamily = FortifyMonoFont,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(FortifyUi.rMd),
+                color = FortifyUi.cConsoleBg
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = caFingerprint,
+                        color = FortifyUi.cBone,
+                        fontSize = 11.sp,
+                        fontFamily = FortifyMonoFont,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Text(
+                text = "HOW TO CONNECT YOUR TEST APP",
+                color = FortifyUi.cTextDim,
+                fontSize = 10.sp,
+                fontFamily = FortifyMonoFont,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "1. Tap Start Proxy in Fortify (listens strictly on 127.0.0.1:${portText.ifEmpty { "8888" }}).\n" +
+                    "2. Open Android Settings → Wi-Fi → current network → Proxy → Manual, and set Hostname = 127.0.0.1, Port = ${portText.ifEmpty { "8888" }}.\n" +
+                    "3. For HTTPS inspection on your own debug/QA builds: tap Export CA (.crt), install it under Settings → Security → Encryption & credentials → Install a certificate → CA certificate, and ensure your debug app's network_security_config trusts user CAs.",
+                color = FortifyUi.cBone,
+                style = MaterialTheme.typography.bodySmall,
+                lineHeight = 19.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun MitmActionBtn(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(FortifyUi.rPill),
+        border = BorderStroke(1.dp, if (enabled) FortifyUi.cBorderHi else FortifyUi.cBorder),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = FortifyUi.cSurfaceAlt,
+            contentColor = FortifyUi.cBone,
+            disabledContainerColor = FortifyUi.cSurfaceAlt.copy(alpha = 0.5f),
+            disabledContentColor = FortifyUi.cTextMuted
+        )
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MitmFlowCard(
+    flow: MitmProxyEngine.HttpFlow,
+    onClick: () -> Unit
+) {
+    val methodColor = when (flow.method) {
+        "GET" -> FortifyUi.cBlue
+        "POST" -> FortifyUi.cGreen
+        "PUT", "PATCH" -> FortifyUi.cWarning
+        "DELETE" -> FortifyUi.cDanger
+        else -> FortifyUi.cPurple
+    }
+    val statusColor = when {
+        flow.error.isNotEmpty() || flow.statusCode == 0 -> FortifyUi.cDanger
+        flow.statusCode in 200..299 -> FortifyUi.cGreen
+        flow.statusCode in 300..399 -> FortifyUi.cBlue
+        flow.statusCode in 400..499 -> FortifyUi.cWarning
+        else -> FortifyUi.cDanger
+    }
+    val timeText = remember(flow.timestampMs) {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(flow.timestampMs))
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(FortifyUi.rLg),
+        color = FortifyUi.cSurface,
+        border = BorderStroke(1.dp, FortifyUi.cBorder)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FortifyBadge(flow.method, methodColor)
+                Spacer(Modifier.width(6.dp))
+                FortifyBadge(
+                    if (flow.statusCode > 0) flow.statusCode.toString() else "ERR",
+                    statusColor
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = flow.host,
+                    color = FortifyUi.cBone,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = timeText,
+                    color = FortifyUi.cTextMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FortifyMonoFont
+                )
+            }
+
+            if (flow.appName.isNotEmpty() || flow.appPackage.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                val appText = if (flow.appName.isNotEmpty() && flow.appPackage.isNotEmpty() && flow.appName != flow.appPackage) {
+                    "${flow.appName} · ${flow.appPackage}"
+                } else {
+                    flow.appName.ifEmpty { flow.appPackage }
+                }
+                Text(
+                    text = appText,
+                    color = FortifyUi.cAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = flow.path,
+                color = FortifyUi.cTextDim,
+                fontSize = 12.sp,
+                fontFamily = FortifyMonoFont,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = flow.scheme.uppercase(Locale.US),
+                    color = if (flow.decrypted) FortifyUi.cTeal else FortifyUi.cWarning,
+                    fontSize = 10.sp,
+                    fontFamily = FortifyMonoFont,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${flow.durationMs} ms",
+                    color = FortifyUi.cTextDim,
+                    fontSize = 10.5.sp,
+                    fontFamily = FortifyMonoFont
+                )
+                Text(
+                    text = MitmProxyEngine.formatBytes(flow.responseBytes),
+                    color = FortifyUi.cTextDim,
+                    fontSize = 10.5.sp,
+                    fontFamily = FortifyMonoFont
+                )
+                if (flow.contentType.isNotEmpty()) {
+                    Text(
+                        text = flow.contentType.substringBefore(';'),
+                        color = FortifyUi.cTextMuted,
+                        fontSize = 10.5.sp,
+                        fontFamily = FortifyMonoFont,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (flow.error.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = flow.error,
+                    color = FortifyUi.cDanger,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MitmFlowDetailDialog(
+    flow: MitmProxyEngine.HttpFlow,
+    onDismiss: () -> Unit,
+    onCopyCurl: () -> Unit,
+    onOpenInSora: (title: String, body: String, mode: String) -> Unit
+) {
+    var tabIdx by remember { mutableIntStateOf(0) } // 0 = Request, 1 = Response
+
+    val activeHeaders = if (tabIdx == 0) flow.requestHeaders else flow.responseHeaders
+    val activeBody = if (tabIdx == 0) flow.requestBody else flow.responseBody
+    val isJson = flow.contentType.lowercase(Locale.US).contains("json") ||
+        activeBody.trimStart().startsWith("{") || activeBody.trimStart().startsWith("[")
+
+    val dlgSubtitle = if (flow.appName.isNotEmpty() || flow.appPackage.isNotEmpty()) {
+        val srcApp = if (flow.appName.isNotEmpty() && flow.appPackage.isNotEmpty() && flow.appName != flow.appPackage) {
+            "${flow.appName} (${flow.appPackage})"
+        } else {
+            flow.appName.ifEmpty { flow.appPackage }
+        }
+        "$srcApp\n${flow.url}"
+    } else {
+        flow.url
+    }
+
+    FortifyDialogFrame(
+        title = "${flow.method} ${flow.host}",
+        tag = if (flow.statusCode > 0) "${flow.statusCode}" else "ERR",
+        subtitle = dlgSubtitle,
+        scrollable = true,
+        maxContentHeight = 460.dp,
+        onDismiss = onDismiss,
+        actions = {
+            FortifyGhostBtn(label = "Copy cURL", onClick = onCopyCurl)
+            FortifyGhostBtn(
+                label = "Open in Sora",
+                onClick = {
+                    val fullText = buildString {
+                        append(if (tabIdx == 0) "=== REQUEST ===\n" else "=== RESPONSE ===\n")
+                        append("${flow.method} ${flow.url}\n")
+                        if (flow.statusCode > 0) append("Status: ${flow.statusCode} ${flow.statusMessage}\n")
+                        append("\n--- HEADERS ---\n")
+                        activeHeaders.forEach { (k, v) -> append("$k: $v\n") }
+                        append("\n--- BODY ---\n")
+                        append(if (activeBody.isEmpty()) "(empty)" else activeBody)
+                    }
+                    onOpenInSora(
+                        if (tabIdx == 0) "Request #${flow.id}" else "Response #${flow.id}",
+                        fullText,
+                        if (isJson) "js" else "text"
+                    )
+                }
+            )
+            FortifyPrimaryBtn(label = "Close", height = 36.dp, onClick = onDismiss)
+        }
+    ) {
+        if (flow.error.isNotEmpty()) {
+            FortifyStatusBanner(text = flow.error, tone = FortifyBannerTone.ERROR)
+            Spacer(Modifier.height(10.dp))
+        }
+
+        FortifyTabBar(
+            labels = listOf("REQUEST", "RESPONSE"),
+            selectedIndex = tabIdx,
+            onSelect = { tabIdx = it },
+            scrollable = false
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Text(
+            text = "HEADERS (${activeHeaders.size})",
+            color = FortifyUi.cTextDim,
+            fontSize = 10.sp,
+            fontFamily = FortifyMonoFont,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(FortifyUi.rMd),
+            color = FortifyUi.cConsoleBg
+        ) {
+            SelectionContainer {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (activeHeaders.isEmpty()) {
+                        Text(
+                            text = "(no headers)",
+                            color = FortifyUi.cTextMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FortifyMonoFont
+                        )
+                    } else {
+                        activeHeaders.forEach { (k, v) ->
+                            Text(
+                                text = "$k: $v",
+                                color = FortifyUi.cBone,
+                                fontSize = 11.sp,
+                                fontFamily = FortifyMonoFont
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Text(
+            text = "BODY (${if (tabIdx == 0) MitmProxyEngine.formatBytes(flow.requestBytes) else MitmProxyEngine.formatBytes(flow.responseBytes)})",
+            color = FortifyUi.cTextDim,
+            fontSize = 10.sp,
+            fontFamily = FortifyMonoFont,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(FortifyUi.rMd),
+            color = FortifyUi.cConsoleBg
+        ) {
+            SelectionContainer {
+                Text(
+                    text = if (activeBody.isEmpty()) "(empty body)" else activeBody.take(8000),
+                    color = FortifyUi.cBone,
+                    fontSize = 11.sp,
+                    fontFamily = FortifyMonoFont,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+}

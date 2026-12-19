@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Unshield</string>
+    <string name="about_site_url">https://inmsuvo.github.io/apk-unshield</string>
+    <string name="get_key_site_url">https://t.me/fortifylicensebot</string>
+    <string name="server_base_url">https://fortify-license.onrender.com</string>
+    <string name="repo_url">https://github.com/inmsuvo/apk-unshield</string>
+    <string name="docs_site_url">https://inmsuvo.github.io/apk-unshield/docs</string>
+</resources>

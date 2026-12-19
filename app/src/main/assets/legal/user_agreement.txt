@@ -1,0 +1,17 @@
+UNSHIELD — USER AGREEMENT & AUTHORIZED USE POLICY
+
+By using Unshield, you confirm that you will only inspect, repack, instrument, or debug Android applications that you own or have explicit written authorization to test.
+
+1. Authorized Use Only
+You agree NOT to use Unshield to:
+- Tamper with, crack, pirate, repackage, or bypass licensing, billing, or security controls of third-party applications without the copyright owner's permission.
+- Intercept or inspect network traffic belonging to unauthorized devices, accounts, or services.
+
+2. Included Local QA & Inspection Tools
+- RePack APK/DEX Editor: Local APK inspection, binary XML/ARSC/DEX/SO editing, FortifyKit automation, and local MCP server strictly for authorized APK engineering.
+- PVM (Private Virtual Machine) & Dynamic QA: Isolated app container, live Inspector (memory, CPU, threads, maps, jank/latency profiler, and Activity leak watcher), RootFS browser, Memory Scanner, and opt-in Frida Gadget instrumentation.
+- Local MITM Debugging Proxy: On-device loopback (127.0.0.1) HTTP/HTTPS network inspector with local Debug Root CA generation/export, per-host TLS inspection, cURL/JSON export, and Sora Editor body preview strictly for authorized local QA and debugging of your own applications.
+- KeyStore Manager: Local keystore generation and signing configuration for your builds.
+
+3. Responsibility
+You bear sole legal responsibility for all actions performed with Unshield. All analysis runs locally on your device.

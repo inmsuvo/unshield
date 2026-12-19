@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Fortify" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">?android:attr/colorBackground</item>
+        <item name="android:fontFamily">@font/fortify_pro</item>
+        <item name="fontFamily">@font/fortify_pro</item>
+    </style>
+
+    <style name="Theme.Fortify.Light" parent="Theme.Material3.DynamicColors.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">?android:attr/colorBackground</item>
+        <item name="android:fontFamily">@font/fortify_pro</item>
+        <item name="fontFamily">@font/fortify_pro</item>
+    </style>
+
+    <style name="Theme.Fortify.Dark" parent="Theme.Material3.DynamicColors.Dark.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">?android:attr/colorBackground</item>
+        <item name="android:fontFamily">@font/fortify_pro</item>
+        <item name="fontFamily">@font/fortify_pro</item>
+    </style>
+
+    <style name="Theme.App.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_unshield</item>
+        <item name="postSplashScreenTheme">@style/Theme.Fortify</item>
+    </style>
+</resources>
