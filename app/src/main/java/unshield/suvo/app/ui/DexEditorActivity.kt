@@ -462,7 +462,10 @@ class DexEditorActivity : ComponentActivity() {
                                     subtitle = "${slot?.dexName ?: ""} · Smali",
                                     content = smali,
                                     mode = "smali",
-                                    initialQuery = highlightQuery
+                                    initialQuery = highlightQuery,
+                                    dexSession = session,
+                                    currentDescriptor = descriptor,
+                                    onSessionChanged = { main.post { revision++ } }
                                 ) { edited ->
                                     session.assembleAndSaveClass(descriptor, edited)
                                     main.post { revision++ }
