@@ -181,9 +181,12 @@ public final class StealthManager {
                 ai.deviceProtectedDataDir = "/data/user_de/0/" + pkg;
             }
             try {
-                if (ai.credentialProtectedDataDir != null
-                        && ai.credentialProtectedDataDir.contains("/blackbox/")) {
-                    ai.credentialProtectedDataDir = "/data/user/0/" + pkg;
+                java.lang.reflect.Field cred = ApplicationInfo.class
+                        .getDeclaredField("credentialProtectedDataDir");
+                cred.setAccessible(true);
+                Object value = cred.get(ai);
+                if (value instanceof String && ((String) value).contains("/blackbox/")) {
+                    cred.set(ai, "/data/user/0/" + pkg);
                 }
             } catch (Throwable ignored) {
             }
