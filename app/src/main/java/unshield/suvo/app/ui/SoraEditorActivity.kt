@@ -968,7 +968,7 @@ class SoraEditorActivity : ComponentActivity() {
 
                         // Floating Contextual Selection & Jump-to-Definition Pill
                         val showContextPill = hasSelection || (isSmali && jumpTarget != null)
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = showContextPill,
                             enter = fadeIn(),
                             exit = fadeOut(),
