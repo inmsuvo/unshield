@@ -41,12 +41,12 @@ public class UnshieldCoreUnitTest {
                 1L, 1700000000000L, "https", "POST", "api.example.com", 443,
                 "/v1/test", "https://api.example.com/v1/test", 200, "OK",
                 "application/json", 45L, 128L, 256L, true, "",
-                headers, Collections.emptyMap(), "{"ok":true}", "{"status":"ok"}"
+                headers, Collections.emptyMap(), "{\"ok\":true}", "{\"status\":\"ok\"}"
         );
         String curl = MitmProxyEngine.buildCurlCommand(flow);
         assertTrue(curl.contains("curl -X POST 'https://api.example.com/v1/test'"));
         assertTrue(curl.contains("-H 'Accept: application/json'"));
         assertTrue(curl.contains("o'\\''reilly"));
-        assertTrue(curl.contains("--data-raw '{"ok":true}'"));
+        assertTrue(curl.contains("--data-raw '{\"ok\":true}'"));
     }
 }

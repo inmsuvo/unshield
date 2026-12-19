@@ -37,4 +37,3 @@ Push to `main` or `master` (or trigger **Build Unshield app** manually):
 - Website: https://inmsuvo.github.io/apk-unshield
 - Docs: https://inmsuvo.github.io/apk-unshield/docs
 - License Bot (Telegram): https://t.me/fortifylicensebot
-# unshield
