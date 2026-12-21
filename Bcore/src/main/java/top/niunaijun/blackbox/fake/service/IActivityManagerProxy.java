@@ -663,31 +663,41 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class RegisterReceiverWithFeature extends MethodHook{
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args == null) {
+                return method.invoke(who, args);
+            }
             MethodParameterUtils.replaceFirstAppPkg(args);
             int receiverIndex = getReceiverIndex();
-            if (args[receiverIndex] != null) {
+            if (receiverIndex < args.length && args[receiverIndex] instanceof IIntentReceiver) {
                 IIntentReceiver intentReceiver = (IIntentReceiver) args[receiverIndex];
                 IIntentReceiver proxy = InnerReceiverDelegate.createProxy(intentReceiver);
 
-                WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
-                if (weakReference != null) {
-                    BRLoadedApkReceiverDispatcher.get(weakReference.get())._set_mIIntentReceiver(proxy);
+                try {
+                    WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
+                    Object dispatcher = weakReference != null ? weakReference.get() : null;
+                    if (dispatcher != null) {
+                        BRLoadedApkReceiverDispatcher.get(dispatcher)._set_mIIntentReceiver(proxy);
+                    }
+                } catch (Throwable ignored) {
                 }
 
                 args[receiverIndex] = proxy;
             }
-            
-            if (args[getPermissionIndex()] != null) {
-                args[getPermissionIndex()] = null;
+
+            int permissionIndex = getPermissionIndex();
+            if (permissionIndex < args.length && args[permissionIndex] != null) {
+                args[permissionIndex] = null;
             }
 
-            if (BuildCompat.isU()) {
+            if (BuildCompat.isU() && args.length > 0) {
                 int flagsIndex = args.length - 1;
-                int flags = (int)args[flagsIndex];
-                if((flags & RECEIVER_NOT_EXPORTED) == 0 && (flags & RECEIVER_EXPORTED) == 0){
-                    flags |= RECEIVER_NOT_EXPORTED;
+                if (args[flagsIndex] instanceof Integer) {
+                    int flags = (Integer) args[flagsIndex];
+                    if ((flags & RECEIVER_NOT_EXPORTED) == 0 && (flags & RECEIVER_EXPORTED) == 0) {
+                        flags |= RECEIVER_NOT_EXPORTED;
+                    }
+                    args[flagsIndex] = flags;
                 }
-                args[flagsIndex] = flags;
             }
 
             return method.invoke(who, args);
@@ -714,22 +724,28 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args == null) {
+                return method.invoke(who, args);
+            }
             MethodParameterUtils.replaceFirstAppPkg(args);
             int receiverIndex = 2;
-            if (args[receiverIndex] != null) {
+            if (receiverIndex < args.length && args[receiverIndex] instanceof IIntentReceiver) {
                 IIntentReceiver intentReceiver = (IIntentReceiver) args[receiverIndex];
                 IIntentReceiver proxy = InnerReceiverDelegate.createProxy(intentReceiver);
 
-                WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
-                if (weakReference != null) {
-                    BRLoadedApkReceiverDispatcher.get(weakReference.get())._set_mIIntentReceiver(proxy);
+                try {
+                    WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
+                    Object dispatcher = weakReference != null ? weakReference.get() : null;
+                    if (dispatcher != null) {
+                        BRLoadedApkReceiverDispatcher.get(dispatcher)._set_mIIntentReceiver(proxy);
+                    }
+                } catch (Throwable ignored) {
                 }
 
                 args[receiverIndex] = proxy;
             }
             int permissionIndex = 4;
-            
-            if (args[permissionIndex] != null) {
+            if (permissionIndex < args.length && args[permissionIndex] != null) {
                 args[permissionIndex] = null;
             }
             return method.invoke(who, args);

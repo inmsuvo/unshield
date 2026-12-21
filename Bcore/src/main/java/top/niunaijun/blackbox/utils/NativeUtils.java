@@ -15,7 +15,6 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 
-
 public class NativeUtils {
     public static final String TAG = "VirtualM";
 
@@ -51,18 +50,17 @@ public class NativeUtils {
         }
     }
 
-
     private static boolean findAndCopyNativeLib(ZipFile zipfile, String cpuArch, File nativeLibDir) throws Exception {
-        Log.d(TAG, "Try to copy plugin's cup arch: " + cpuArch);
+        if (cpuArch == null || cpuArch.isEmpty()) return false;
+        Log.d(TAG, "Try to copy plugin's cpu arch: " + cpuArch);
         boolean findLib = false;
         boolean findSo = false;
-        byte buffer[] = null;
+        byte[] buffer = null;
         String libPrefix = "lib/" + cpuArch + "/";
-        ZipEntry entry;
-        Enumeration e = zipfile.entries();
+        Enumeration<? extends ZipEntry> e = zipfile.entries();
 
         while (e.hasMoreElements()) {
-            entry = (ZipEntry) e.nextElement();
+            ZipEntry entry = e.nextElement();
             String entryName = entry.getName();
             if (!findLib && !entryName.startsWith("lib/")) {
                 continue;
@@ -74,32 +72,43 @@ public class NativeUtils {
 
             if (buffer == null) {
                 findSo = true;
-                Log.d(TAG, "Found plugin's cup arch dir: " + cpuArch);
-                buffer = new byte[8192];
+                Log.d(TAG, "Found plugin's cpu arch dir: " + cpuArch);
+                buffer = new byte[16384];
             }
 
             String libName = entryName.substring(entryName.lastIndexOf('/') + 1);
-            Log.d(TAG, "verify so " + libName);
-
-
-
-
-
             File libFile = new File(nativeLibDir, libName);
             if (libFile.exists() && libFile.length() == entry.getSize()) {
-                Log.d(TAG, libName + " skip copy");
+                libFile.setReadable(true, false);
+                libFile.setExecutable(true, false);
                 continue;
             }
-            FileOutputStream fos = new FileOutputStream(libFile);
-            Log.d(TAG, "copy so " + entry.getName() + " of " + cpuArch);
-            copySo(buffer, zipfile.getInputStream(entry), fos);
+            File tmpFile = new File(nativeLibDir, libName + ".tmp");
+            try {
+                try (InputStream is = zipfile.getInputStream(entry);
+                     OutputStream os = new FileOutputStream(tmpFile)) {
+                    copySo(buffer, is, os);
+                }
+                if (libFile.exists()) {
+                    libFile.setWritable(true, true);
+                    libFile.delete();
+                }
+                if (!tmpFile.renameTo(libFile)) {
+                    FileUtils.copyFile(tmpFile, libFile);
+                    tmpFile.delete();
+                }
+                libFile.setReadable(true, false);
+                libFile.setExecutable(true, false);
+            } catch (IOException ex) {
+                if (tmpFile.exists()) tmpFile.delete();
+                throw ex;
+            }
         }
 
         if (!findLib) {
             Log.d(TAG, "Fast skip all!");
             return true;
         }
-
         return findSo;
     }
 
@@ -107,14 +116,9 @@ public class NativeUtils {
         BufferedInputStream bufferedInput = new BufferedInputStream(input);
         BufferedOutputStream bufferedOutput = new BufferedOutputStream(output);
         int count;
-
         while ((count = bufferedInput.read(buffer)) > 0) {
             bufferedOutput.write(buffer, 0, count);
         }
         bufferedOutput.flush();
-        bufferedOutput.close();
-        output.close();
-        bufferedInput.close();
-        input.close();
     }
 }

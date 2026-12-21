@@ -60,7 +60,6 @@ import top.niunaijun.blackbox.fake.service.GoogleAccountManagerProxy;
 import top.niunaijun.blackbox.fake.service.AuthenticationProxy;
 import top.niunaijun.blackbox.fake.service.AndroidIdProxy;
 import top.niunaijun.blackbox.fake.service.AudioPermissionProxy;
-import top.niunaijun.blackbox.fake.service.NetworkPermissionCompat;
 
 import top.niunaijun.blackbox.fake.service.INetworkManagementServiceProxy;
 import top.niunaijun.blackbox.fake.service.INotificationManagerProxy;
@@ -222,27 +221,32 @@ public class HookManager {
                 addInjector(new IGraphicsStatsProxy());
             }
             
-            if (BuildCompat.isL()) {
-                addInjector(new IJobServiceProxy());
-            }
         }
         injectAll();
     }
 
     public void checkEnv(Class<?> clazz) {
-        IInjectHook iInjectHook = mInjectors.get(clazz);
-        if (iInjectHook != null && iInjectHook.isBadEnv()) {
-            Log.d(TAG, "checkEnv: " + clazz.getSimpleName() + " is bad env");
-            iInjectHook.injectHook();
+        try {
+            IInjectHook iInjectHook = mInjectors.get(clazz);
+            if (iInjectHook != null && iInjectHook.isBadEnv()) {
+                Log.d(TAG, "checkEnv: " + clazz.getSimpleName() + " is bad env");
+                iInjectHook.injectHook();
+            }
+        } catch (Throwable t) {
+            Slog.e(TAG, "checkEnv failed: " + (clazz != null ? clazz.getSimpleName() : "null"), t);
         }
     }
 
     public void checkAll() {
         for (Class<?> aClass : mInjectors.keySet()) {
-            IInjectHook iInjectHook = mInjectors.get(aClass);
-            if (iInjectHook != null && iInjectHook.isBadEnv()) {
-                Log.d(TAG, "checkEnv: " + aClass.getSimpleName() + " is bad env");
-                iInjectHook.injectHook();
+            try {
+                IInjectHook iInjectHook = mInjectors.get(aClass);
+                if (iInjectHook != null && iInjectHook.isBadEnv()) {
+                    Log.d(TAG, "checkEnv: " + aClass.getSimpleName() + " is bad env");
+                    iInjectHook.injectHook();
+                }
+            } catch (Throwable t) {
+                Slog.e(TAG, "checkAll failed: " + (aClass != null ? aClass.getSimpleName() : "null"), t);
             }
         }
     }
@@ -256,16 +260,15 @@ public class HookManager {
             try {
                 Slog.d(TAG, "hook: " + value);
                 value.injectHook();
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 Slog.d(TAG, "hook error: " + value);
-                
-                handleHookError(value, e);
+                handleHookError(value, t);
             }
         }
     }
 
     
-    private void handleHookError(IInjectHook hook, Exception e) {
+    private void handleHookError(IInjectHook hook, Throwable e) {
         String hookName = hook.getClass().getSimpleName();
         
         
@@ -285,7 +288,7 @@ public class HookManager {
                     Slog.d(TAG, "Attempting to recover hook: " + hookName);
                     hook.injectHook();
                 }
-            } catch (Exception recoveryException) {
+            } catch (Throwable recoveryException) {
                 Slog.e(TAG, "Hook recovery failed: " + hookName, recoveryException);
             }
         }

@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.fake.service.libcore;
 
 import android.os.Process;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 import black.libcore.io.BRLibcore;
@@ -45,14 +46,11 @@ public class OsStub extends ClassInvocationStub {
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
-                if (args[i] == null)
-                    continue;
-                if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
+                if (args[i] instanceof String) {
                     String orig = (String) args[i];
-                    args[i] = IOCore.get().redirectPath(orig);
-
-
-
+                    if (orig.startsWith("/") && !orig.contains("/blackbox/")) {
+                        args[i] = IOCore.get().redirectPath(orig);
+                    }
                 }
             }
         }
@@ -74,13 +72,19 @@ public class OsStub extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Object invoke = null;
+            Object invoke;
             try {
                 invoke = method.invoke(who, args);
-            } catch (Throwable e) {
-                throw e.getCause();
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                throw cause != null ? cause : e;
             }
-            Reflector.with(invoke).field("st_uid").set(getFakeUid(-1));
+            if (invoke != null) {
+                try {
+                    Reflector.with(invoke).field("st_uid").set(getFakeUid(-1));
+                } catch (Throwable ignored) {
+                }
+            }
             return invoke;
         }
     }

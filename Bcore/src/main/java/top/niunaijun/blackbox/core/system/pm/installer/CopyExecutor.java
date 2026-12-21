@@ -36,7 +36,10 @@ public class CopyExecutor implements Executor {
                 } else {
                     FileUtils.copyFile(origFile, newFile);
                 }
-                newFile.setReadOnly();
+                if (newFile.exists()) {
+                    newFile.setReadable(true, false);
+                    newFile.setReadOnly();
+                }
                 
                 ps.pkg.baseCodePath = newFile.getAbsolutePath();
             } catch (IOException e) {

@@ -60,8 +60,9 @@ public class IActivityClientProxy extends ClassInvocationStub {
     public static class FinishActivity extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            IBinder token = (IBinder) args[0];
-            BActivityManager.get().onFinishActivity(token);
+            if (args != null && args.length > 0 && args[0] instanceof IBinder) {
+                BActivityManager.get().onFinishActivity((IBinder) args[0]);
+            }
             return method.invoke(who, args);
         }
     }
@@ -70,8 +71,9 @@ public class IActivityClientProxy extends ClassInvocationStub {
     public static class ActivityResumed extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            IBinder token = (IBinder) args[0];
-            BActivityManager.get().onActivityResumed(token);
+            if (args != null && args.length > 0 && args[0] instanceof IBinder) {
+                BActivityManager.get().onActivityResumed((IBinder) args[0]);
+            }
             return method.invoke(who, args);
         }
     }
@@ -80,19 +82,20 @@ public class IActivityClientProxy extends ClassInvocationStub {
     public static class ActivityDestroyed extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            IBinder token = (IBinder) args[0];
-            BActivityManager.get().onActivityDestroyed(token);
+            if (args != null && args.length > 0 && args[0] instanceof IBinder) {
+                BActivityManager.get().onActivityDestroyed((IBinder) args[0]);
+            }
             return method.invoke(who, args);
         }
     }
 
-    
     @ProxyMethod("setTaskDescription")
     public static class SetTaskDescription extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            ActivityManager.TaskDescription td = (ActivityManager.TaskDescription) args[1];
-            args[1] = TaskDescriptionCompat.fix(td);
+            if (args != null && args.length > 1 && args[1] instanceof ActivityManager.TaskDescription) {
+                args[1] = TaskDescriptionCompat.fix((ActivityManager.TaskDescription) args[1]);
+            }
             return method.invoke(who, args);
         }
     }
