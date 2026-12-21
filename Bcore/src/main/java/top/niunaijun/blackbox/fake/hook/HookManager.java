@@ -56,6 +56,7 @@ import top.niunaijun.blackbox.fake.service.FileSystemProxy;
 import top.niunaijun.blackbox.fake.service.GmsProxy;
 import top.niunaijun.blackbox.fake.service.LevelDbProxy;
 import top.niunaijun.blackbox.fake.service.DeviceIdProxy;
+import top.niunaijun.blackbox.fake.service.BuildPropProxy;
 import top.niunaijun.blackbox.fake.service.GoogleAccountManagerProxy;
 import top.niunaijun.blackbox.fake.service.AuthenticationProxy;
 import top.niunaijun.blackbox.fake.service.AndroidIdProxy;
@@ -139,6 +140,8 @@ public class HookManager {
             addInjector(new GmsProxy());
             addInjector(new LevelDbProxy());
             addInjector(new DeviceIdProxy());
+            addInjector(new BuildPropProxy());
+            try { BuildPropProxy.patchBuildFields(); } catch (Throwable ignored) {}
             addInjector(new GoogleAccountManagerProxy());
             addInjector(new AuthenticationProxy());
             addInjector(new AndroidIdProxy());

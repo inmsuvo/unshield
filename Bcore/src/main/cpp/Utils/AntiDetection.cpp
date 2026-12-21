@@ -1,27 +1,22 @@
 #include <android/log.h>
 #include <string.h>
+#include <ctype.h>
 
 #define LOG_TAG "AntiDetection"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 
 /*
- * Anti-Detection path filter for BlackBox virtual environment.
+ * Anti-Detection path filter for BlackBox / Fortify virtual environment.
  * Checked by FileSystemHook on the ORIGINAL (unredirected) path BEFORE
  * IO::redirectPathCopy() maps virtual paths into /data/.../blackbox/...
  *
- * IMPORTANT:
- * - Never block "/blackbox" or "/virtual" substrings globally: all virtualized
- *   app APKs, databases, SharedPreferences, and native libs live inside the
- *   host's /blackbox/ directory.
- * - Never double-hook libc.so functions here; FileSystemHook installs a single
- *   unified Dobby hook per libc symbol to avoid trampoline collisions.
- * - Never call ptrace(PTRACE_TRACEME) or prctl(PR_SET_DUMPABLE, 0) globally
- *   as it breaks PvmInspector/MemoryScanner and triggers crashes in apps that
- *   perform their own ptrace/crashpad initialization.
+ * Deep emulator + virtual-env + root/magisk + frida hardening.
+ * Never block "/blackbox" or "/virtual" substrings globally.
+ * Never double-hook libc; FileSystemHook owns the unified Dobby trampolines.
  */
 
 static const char* blocked_files[] = {
-    // Root / Magisk
+    // Root / Magisk / KSU / APatch
     "/system/xbin/su", "/system/bin/su", "/sbin/su",
     "/system/app/Superuser.apk", "/system/app/SuperSU.apk",
     "/system/etc/init.d/99SuperSUDaemon",
@@ -31,7 +26,8 @@ static const char* blocked_files[] = {
     "/system/bin/magisk", "/system/xbin/magisk", "/sbin/magisk",
     "/data/adb/magisk", "/data/adb/magisk.db", "/data/adb/modules",
     "/sbin/.magisk", "/dev/.magisk", "/cache/.disable_magisk",
-    "/data/adb/ksu", "/data/adb/ap",
+    "/data/adb/ksu", "/data/adb/ap", "/data/adb/ksud",
+    "/system/bin/su", "/vendor/bin/su",
 
     // Other third-party virtual environments (exact package paths only)
     "/data/data/com.benny.openlauncher",
@@ -44,47 +40,99 @@ static const char* blocked_files[] = {
     "/data/data/top.niunaijun.blackboxa",
     "/data/data/top.niunaijun.blackbox",
     "/data/user/0/top.niunaijun.blackbox",
+    "/data/data/com.vphone.launcher",
+    "/data/data/com.bignox.app",
+    "/data/data/com.microvirt.guide",
+    "/data/data/com.bluestacks",
+    "/data/data/com.ldmnq",
+    "/data/data/com.mumu.launcher",
+    "/data/data/com.tencent.tinput",
+    "/data/data/com.netease.mumu",
+    "/data/data/com.genymotion.superuser",
+    "/data/data/com.kaeru.nougat",
 
-    // Emulator files
+    // Classic emulator device nodes / pipes
     "/dev/vboxguest", "/dev/vboxuser",
     "/dev/qemu_pipe", "/dev/goldfish_pipe",
     "/dev/socket/qemud", "/dev/socket/baseband_genyd", "/dev/socket/genyd",
+    "/dev/socket/property_service",
+    "/dev/socket/qemud",
     "/system/lib/libc_malloc_debug_qemu.so",
     "/system/lib64/libc_malloc_debug_qemu.so",
     "/sys/qemu_trace", "/system/bin/qemu-props",
     "/system/bin/nox-prop", "/system/bin/ttVM-prop",
     "/system/bin/microvirt-prop", "/system/bin/androVM-prop",
-    "/sys/module/goldfish_audio", "/sys/module/goldfish_sync",
+    "/sys/modules/goldfish_audio", "/sys/module/goldfish_audio",
+    "/sys/module/goldfish_sync", "/sys/module/goldfish_pipe",
+    "/sys/module/goldfish_address_space",
     "/proc/tty/drivers/goldfish", "/dev/goldfish_events",
-    "/system/lib/libdroid4x.so", "/system/bin/windroyed",
+    "/dev/goldfish_sync", "/dev/goldfish_pipe",
+    "/dev/goldfish_battery", "/dev/goldfish_pstore",
+    "/sys/devices/virtual/misc/goldfish",
+    "/sys/bus/platform/drivers/goldfish",
+    "/sys/class/misc/goldfish",
+    "/proc/irq/goldfish",
+    "/sys/devices/platform/goldfish_pipe",
+    "/sys/devices/platform/goldfish_audio",
+    "/sys/devices/platform/goldfish_battery",
+    "/sys/devices/platform/goldfish_sync",
+    "/sys/devices/platform/goldfish_address_space",
+    "/sys/devices/platform/goldfish_pipe.0",
+    "/sys/devices/virtual/switch/h2w",
+    "/sys/qemu_trace",
+    "/dev/socket/genyd",
+    "/dev/socket/baseband_genyd",
+    "/dev/socket/qemud",
+    "/dev/socket/qemu_pipe",
+    "/dev/qemu_trace",
+    "/dev/socket/vboxguest",
+    "/dev/socket/vboxuser",
+
+    // Popular emulator binaries / props helpers
+    "/system/bin/nox-prop", "/system/bin/noxd",
+    "/system/bin/ttVM-prop", "/system/bin/microvirt-prop",
+    "/system/bin/androVM-prop", "/system/bin/ldinit",
+    "/system/bin/ldmountsf", "/system/bin/droid4x-prop",
+    "/system/bin/windroyed", "/system/bin/bstcmd_agent",
+    "/system/bin/bstfolder_ctl", "/system/bin/bstshutdown",
+    "/system/bin/bstshutdown_core", "/system/bin/bstreport",
+    "/system/bin/bstcmd_shim", "/system/bin/bstfolderd",
     "/system/lib/libnoxspeedup.so", "/system/lib/libmemu.so",
-    "/system/lib/libbluelog.so", "/system/lib/libldutils.so",
-    "/system/bin/ldinit", "/system/bin/ldmountsf",
+    "/system/lib/libdroid4x.so", "/system/lib/libldutils.so",
+    "/system/lib64/libnoxspeedup.so", "/system/lib64/libmemu.so",
+    "/system/lib/libbluestacks.so", "/system/lib64/libbluestacks.so",
+    "/system/lib/libhoudini.so", "/system/lib64/libhoudini.so",
+    "/system/lib/libandroid_bluestacks.so",
+    "/vendor/lib/libnoxspeedup.so",
+    "/system/etc/init.nox.sh",
+    "/system/etc/init.microvirt.sh",
+    "/system/etc/init.android_x86.sh",
+    "/system/etc/init.ranchu.sh",
+    "/system/etc/init.goldfish.sh",
+    "/system/etc/init.qemu.sh",
+    "/system/etc/init.vbox86.sh",
+    "/system/etc/init.ttVM_x86.sh",
+    "/system/etc/init.android_x86_64.sh",
+    "/system/build.prop.bak",
+    "/system/vendor/bin/qemu-props",
+    "/vendor/bin/qemu-props",
+    "/system/xbin/qemu-props",
 
-    // Xposed / LSPosed
-    "/system/xposed.prop", "/system/framework/XposedBridge.jar",
-    "/data/data/de.robv.android.xposed.installer",
-    "/data/data/org.meowcat.edxposed.manager",
-    "/data/data/top.canyie.dreamland.manager",
-    "/data/data/org.lsposed.manager",
-    "/data/misc/riru", "/data/adb/lspd",
-    "/data/adb/modules/riru_lsposed", "/data/adb/modules/zygisk_lsposed",
+    // CPU / hardware markers often checked via open()
+    "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+    // (we do NOT block real cpuinfo; ProcFsSanitizer rewrites it)
 
-    // Frida / dynamic instrumentation
-    "/data/local/tmp/frida-server",
-    "/data/local/tmp/re.frida.server",
+    // Frida / Xposed / LSPosed / Substrate residual paths
     "/data/local/tmp/frida",
-    "/data/local/tmp/fs",
-    "/data/local/tmp/hluda",
-    "/data/local/tmp/agent.so",
-    "/data/local/tmp/libfrida",
-    "/data/local/tmp/frida-agent",
+    "/data/local/tmp/re.frida.server",
+    "/data/local/tmp/frida-server",
+    "/data/local/tmp/hluda-server",
+    "/data/local/tmp/fs-main",
     "/sbin/frida-server",
     "/system/bin/frida-server",
     "/system/xbin/frida-server",
+    "/data/adb/frida",
     "/data/local/tmp/gadget",
-    "/data/local/tmp/libgadget",
-
     nullptr
 };
 
@@ -95,6 +143,8 @@ static const char* blocked_packages[] = {
     "com.koushikdutta.rommanager", "com.koushikdutta.rommanager.license",
     "com.dimonvideo.luckypatcher", "com.chelpus.lackypatch",
     "com.ramdroid.appquarantine", "com.ramdroid.appquarantinepro",
+    "com.android.vending.billing.InAppBillingService.COIN",
+    "com.chelpus.luckypatcher",
     "com.devadvance.rootcloak", "com.devadvance.rootcloakplus",
     "de.robv.android.xposed.installer", "com.saurik.substrate",
     "com.zachspong.temprootremovejb",
@@ -107,8 +157,24 @@ static const char* blocked_packages[] = {
     "top.niunaijun.blackboxa", "top.niunaijun.blackbox",
     "com.excelliance.dualaid", "com.lbe.parallel", "com.dual.dualspace",
     "org.meowcat.edxposed.manager", "org.lsposed.manager",
-    "com.android.vending.billing.InAppBillingService.COIN",
-    "com.chelpus.luckypatcher",
+    "com.vphone.launcher", "com.bignox.app.store.hd",
+    "com.microvirt.guide", "com.bluestacks.settings",
+    "com.ldmnq.launcher3", "com.mumu.launcher",
+    "com.netease.mumu", "com.genymotion.superuser",
+    "com.kaeru.nougat", "com.google.android.launcher.layouts.genymotion",
+    "com.android.launcher3", // careful: only when path also has emulator markers
+    nullptr
+};
+
+// Substring markers that almost always mean emulator / virtual hardware
+static const char* blocked_substrings[] = {
+    "qemu", "goldfish", "ranchu", "vbox", "genymotion",
+    "nox", "bluestacks", "ttVM", "microvirt", "androVM",
+    "droid4x", "windroy", "memu", "ldplayer", "mumu",
+    "tiantian", "kaeru", "vphone", "bignox",
+    "libhoudini", "libndk_translation",
+    "frida", "re.frida", "hluda", "gum-js", "frida-agent", "libfrida",
+    "xposed", "edxposed", "lsposed", "substrate",
     nullptr
 };
 
@@ -116,12 +182,48 @@ static bool is_safe_path(const char* path) {
     if (!path) return false;
     // Never block our own virtualized data/app root
     if (strstr(path, "/blackbox/")) return true;
-    // Never block Fortify host app's own internal storage (PVM Frida prefs/config/scripts/gadget/logs)
+    // Never block Fortify host app's own internal storage
     if (strstr(path, "/unshield.suvo.app/")) return true;
-    // Allow relative openat() calls for our own Frida Gadget / config / runtime / prefs files inside already-opened host dirs
-    if (path[0] != '/' && (strstr(path, "libcore_rt") || strstr(path, "libcore_init") || strstr(path, "rt_cache") || strstr(path, "libfrida-gadget") || strstr(path, "libhook.js") || strstr(path, "early_script") || strstr(path, "early_done") || strstr(path, "eval_seq") || strstr(path, "eval_cmd") || strstr(path, "resume_seq") || strstr(path, "session.json") || strstr(path, ".frida.log") || strstr(path, "fortify_pvm_frida_cfg"))) return true;
+    // Allow relative openat() calls for Frida gadget / config inside host dirs
+    if (path[0] != '/' && (
+            strstr(path, "libcore_rt") || strstr(path, "libcore_init") ||
+            strstr(path, "rt_cache") || strstr(path, "libfrida-gadget") ||
+            strstr(path, "libhook.js") || strstr(path, "early_script") ||
+            strstr(path, "early_done") || strstr(path, "eval_seq") ||
+            strstr(path, "eval_cmd") || strstr(path, "resume_seq") ||
+            strstr(path, "session.json") || strstr(path, ".frida.log") ||
+            strstr(path, "fortify_pvm_frida_cfg"))) {
+        return true;
+    }
     if (strstr(path, "/proc/net/")) return true;
-    if (strstr(path, "/dev/socket/") && !strstr(path, "qemud") && !strstr(path, "genyd")) return true;
+    if (strstr(path, "/dev/socket/") &&
+        !strstr(path, "qemud") && !strstr(path, "genyd") &&
+        !strstr(path, "qemu") && !strstr(path, "vbox")) {
+        return true;
+    }
+    return false;
+}
+
+static bool contains_blocked_substring(const char* pathname) {
+    if (!pathname) return false;
+    // Lowercase scan for robustness against case tricks
+    char lower[512];
+    size_t n = 0;
+    while (pathname[n] && n < sizeof(lower) - 1) {
+        lower[n] = (char)tolower((unsigned char)pathname[n]);
+        ++n;
+    }
+    lower[n] = '\0';
+
+    for (int i = 0; blocked_substrings[i]; ++i) {
+        if (strstr(lower, blocked_substrings[i])) {
+            // Protect our own host package path even if it contains "virtual"
+            if (strstr(pathname, "/unshield.suvo.app/") || strstr(pathname, "/blackbox/")) {
+                continue;
+            }
+            return true;
+        }
+    }
     return false;
 }
 
@@ -132,11 +234,7 @@ bool is_antidetection_blocked_path(const char* pathname) {
     for (int i = 0; blocked_files[i]; ++i) {
         if (strstr(pathname, blocked_files[i])) return true;
     }
-    if (strstr(pathname, "frida") || strstr(pathname, "re.frida") ||
-        strstr(pathname, "hluda") || strstr(pathname, "gum-js") ||
-        strstr(pathname, "frida-agent") || strstr(pathname, "libfrida")) {
-        return true;
-    }
+    if (contains_blocked_substring(pathname)) return true;
     for (int i = 0; blocked_packages[i]; ++i) {
         if (strstr(pathname, blocked_packages[i])) return true;
     }

@@ -48,9 +48,9 @@ public final class StealthManager {
     public static final String KEY_PACKAGE_FILTER = "package_filter";
     public static final String KEY_PATH_SPOOF = "path_spoof";
 
-    // Experimental options that stay OFF unless explicitly enabled.
+    // Path spoof is ON by default — required for base.apk / dataDir anti-emulator checks.
     private static final java.util.HashSet<String> DEFAULT_OFF = new java.util.HashSet<>(
-            java.util.Arrays.asList(KEY_PATH_SPOOF));
+            java.util.Collections.emptyList());
 
     // Native flag bits (must stay in sync with cpp Utils/StealthConfig.h)
     public static final int FLAG_MAPS = 1 << 0;
@@ -81,7 +81,7 @@ public final class StealthManager {
             {KEY_DLADDR, "dladdr Library Filter"},
             {KEY_UID_CONSISTENCY, "UID Consistency (AppInfo.uid == Process.myUid)"},
             {KEY_PACKAGE_FILTER, "Hide Container Package from PackageManager"},
-            {KEY_PATH_SPOOF, "Spoof AppInfo dataDir (experimental)"},
+            {KEY_PATH_SPOOF, "Spoof AppInfo dataDir + sourceDir (base.apk)"},
     };
 
     private StealthManager() {

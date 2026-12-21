@@ -9,12 +9,10 @@
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 
 /*
- * Strategy:
- * - For pure emulator indicators → return empty string (length 0).
- *   Real physical devices usually return empty for these keys.
- * - Do NOT spoof ro.product.*, ro.build.fingerprint, ro.hardware etc.
- *   with fake values, because that creates mismatch with Java Build.*
- *   fields and can actually increase detection rate.
+ * Native system_property_get hook.
+ * - Emulator-only keys → empty string (real devices return empty).
+ * - Known "real device" keys we care about are left alone; Java BuildPropProxy
+ *   already patches android.os.Build.* and SystemProperties for those.
  */
 
 static const char* const kHiddenEmulatorProps[] = {
@@ -22,31 +20,52 @@ static const char* const kHiddenEmulatorProps[] = {
     "ro.kernel.qemu",
     "ro.kernel.qemu.gles",
     "ro.kernel.android.qemud",
+    "ro.kernel.android.qemu",
     "ro.boot.qemu",
     "ro.boot.qemu.avd_name",
     "ro.boot.qemu.gltransport",
     "ro.boot.qemu.virtiowifi",
     "ro.boot.qemu.extra_args",
     "ro.boot.virtual",
+    "ro.hardware.virtual_device",
     "init.svc.qemu-props",
     "init.svc.qemud",
+    "init.svc.goldfish-logcat",
+    "init.svc.goldfish-setup",
+    "init.svc.ranchu-net",
     "qemu.hw.mainkeys",
     "qemu.sf.fake_camera",
     "qemu.sf.lcd_density",
+    "ro.boot.hardware.virtual_device",
 
-    // Genymotion / VirtualBox related
+    // Genymotion / VirtualBox
     "init.svc.vbox86-setup",
     "init.svc.genyd",
     "init.svc.droid4x",
     "init.svc.microvirtd",
     "init.svc.noxd",
     "init.svc.ttVM_x86-setup",
+    "ro.genymotion.version",
+    "ro.genymotion.device.id",
 
-    // Other common emulator / container services
+    // Other emulator / container services
     "init.svc.ldinit",
     "init.svc.ldmountsf",
+    "init.svc.bstfolder_ctl",
+    "init.svc.bstshutdown",
     "ro.boot.redroid",
     "ro.boot.container",
+    "ro.boot.goldfish",
+    "ro.boot.ranchu",
+
+    // BlueStacks / Nox / LDPlayer / MuMu markers
+    "ro.bluestacks.version",
+    "ro.bluestacks.appstore.enable",
+    "ro.nox.version",
+    "ro.ld.version",
+    "ro.mumu.version",
+    "persist.sys.nox",
+    "persist.sys.bluestacks",
 
     nullptr
 };
@@ -60,8 +79,11 @@ static bool is_hidden_emulator_prop(const char *name) {
             return true;
         }
     }
-    // Catch any key that clearly contains qemu / goldfish / ranchu markers
-    if (strstr(name, "qemu") || strstr(name, "goldfish") || strstr(name, "ranchu")) {
+    // Catch any key that clearly contains qemu / goldfish / ranchu / vbox markers
+    if (strstr(name, "qemu") || strstr(name, "goldfish") ||
+        strstr(name, "ranchu") || strstr(name, "vbox") ||
+        strstr(name, "genymotion") || strstr(name, "bluestacks") ||
+        strstr(name, "noxd") || strstr(name, "microvirt")) {
         return true;
     }
     return false;
@@ -92,25 +114,25 @@ int my_system_property_get(const char *name, char *value) {
 void install_property_get_hook() {
     void* handle = xdl_open("libc.so", XDL_DEFAULT);
     if (!handle) {
-        LOGD("xdl_open(libc.so) failed");
+        LOGD("VirtualSpoof: failed to open libc.so");
+        return;
+    }
+    void* sym = xdl_sym(handle, "__system_property_get", nullptr);
+    if (!sym) {
+        // fallback older name
+        sym = xdl_sym(handle, "system_property_get", nullptr);
+    }
+    xdl_close(handle);
+
+    if (!sym) {
+        LOGD("VirtualSpoof: __system_property_get not found");
         return;
     }
 
-    void* target = xdl_dsym(handle, "__system_property_get", nullptr);
-    if (target) {
-        int ret = DobbyHook(target, (void*)my_system_property_get, (void**)&orig_system_property_get);
-        if (ret == 0) {
-            LOGD("__system_property_get hooked successfully");
-        } else {
-            LOGD("DobbyHook failed for __system_property_get: %d", ret);
-        }
+    if (DobbyHook(sym, (void*)my_system_property_get,
+                  (void**)&orig_system_property_get) == 0) {
+        LOGD("VirtualSpoof: __system_property_get hooked");
     } else {
-        LOGD("__system_property_get symbol not found");
+        LOGD("VirtualSpoof: DobbyHook failed for __system_property_get");
     }
-
-    xdl_close(handle);
-}
-
-__attribute__((constructor)) void init_virtual_spoof() {
-    install_property_get_hook();
 }
