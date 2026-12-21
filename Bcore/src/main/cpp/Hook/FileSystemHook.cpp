@@ -22,6 +22,22 @@ extern bool is_antidetection_blocked_path(const char *pathname);
 
 static bool sInitialized = false;
 
+#if defined(__aarch64__)
+static constexpr size_t kMinLibcHookSize = 16;
+#elif defined(__arm__)
+static constexpr size_t kMinLibcHookSize = 8;
+#else
+static constexpr size_t kMinLibcHookSize = 16;
+#endif
+
+static thread_local int tInFsHook = 0;
+
+struct FsHookGuard {
+    bool active;
+    FsHookGuard() : active(tInFsHook == 0) { ++tInFsHook; }
+    ~FsHookGuard() { --tInFsHook; }
+};
+
 static int (*orig_open)(const char *pathname, int flags, ...) = nullptr;
 static int (*orig_open64)(const char *pathname, int flags, ...) = nullptr;
 static int (*orig_openat)(int dirfd, const char *pathname, int flags, ...) = nullptr;
@@ -91,7 +107,9 @@ static bool should_block_original(const char *pathname) {
  */
 static bool intercept_virtual_proc(const char *pathname, int dirfd, int flags, int *outFd) {
     if (outFd) *outFd = -1;
+    if (tInFsHook > 0) return false;
     if (!pathname || !StealthConfig::flags()) return false;
+    FsHookGuard guard;
     if ((flags & O_ACCMODE) != O_RDONLY) return false;
 
     ProcKind kind = ProcKind::None;
@@ -265,8 +283,11 @@ static FILE *new_fopen(const char *pathname, const char *mode) {
         errno = ENOENT;
         return nullptr;
     }
-    if (FILE *fp = ProcFsSanitizer::openVirtualFopen(pathname, mode, AT_FDCWD)) {
-        return fp;
+    if (tInFsHook == 0) {
+        FsHookGuard guard;
+        if (FILE *fp = ProcFsSanitizer::openVirtualFopen(pathname, mode, AT_FDCWD)) {
+            return fp;
+        }
     }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
@@ -279,8 +300,11 @@ static FILE *new_fopen64(const char *pathname, const char *mode) {
         errno = ENOENT;
         return nullptr;
     }
-    if (FILE *fp = ProcFsSanitizer::openVirtualFopen(pathname, mode, AT_FDCWD)) {
-        return fp;
+    if (tInFsHook == 0) {
+        FsHookGuard guard;
+        if (FILE *fp = ProcFsSanitizer::openVirtualFopen(pathname, mode, AT_FDCWD)) {
+            return fp;
+        }
     }
     std::string red = IO::redirectPathCopy(pathname);
     const char *usePath = red.empty() ? pathname : red.c_str();
@@ -603,8 +627,13 @@ static int new_statvfs(const char *path, void *buf) {
 
 static void hook_once(void *handle, std::unordered_set<void *> &hooked,
                       const char *name, void *replacement, void **orig) {
-    void *sym = xdl_dsym(handle, name, nullptr);
+    size_t symSize = 0;
+    void *sym = xdl_dsym(handle, name, &symSize);
     if (!sym || hooked.count(sym) > 0) {
+        return;
+    }
+    if (symSize > 0 && symSize < kMinLibcHookSize) {
+        ALOGD("FileSystemHook: skipping tiny libc stub %s (size=%zu < %zu)", name, symSize, kMinLibcHookSize);
         return;
     }
     if (DobbyHook(sym, replacement, orig) == 0) {

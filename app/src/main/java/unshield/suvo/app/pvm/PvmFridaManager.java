@@ -68,6 +68,7 @@ public final class PvmFridaManager {
     private static final long MAX_LOG_BYTES = 384L * 1024L;
     private static final int MAX_READ_LINES = 350;
     private static final Object LOG_LOCK = new Object();
+    private static final Object SCRIPT_IO_LOCK = new Object();
 
     private static volatile boolean sInjectedThisProcess = false;
     private static volatile boolean sWaitingForUiScript = false;
@@ -303,10 +304,41 @@ public final class PvmFridaManager {
         return dir;
     }
 
-    public static File getPackageScriptsDir(Context ctx, String packageName) {
-        File dir = new File(getScriptsDir(ctx), PvmLogBus.safeDirName(packageName));
+    public static File getSharedScriptsDir(Context ctx) {
+        File dir = new File(getScriptsDir(ctx), "_shared");
         if (!dir.exists()) dir.mkdirs();
         return dir;
+    }
+
+    private static void migrateLegacyPackageScriptsIfNeeded(Context ctx, String packageName) {
+        if (ctx == null || packageName == null || packageName.isEmpty()) return;
+        File shared = getSharedScriptsDir(ctx);
+        File legacyDir = new File(getScriptsDir(ctx), PvmLogBus.safeDirName(packageName));
+        if (legacyDir.exists() && legacyDir.isDirectory() && !legacyDir.equals(shared)) {
+            File[] kids = legacyDir.listFiles();
+            if (kids != null) {
+                for (File f : kids) {
+                    if (f.isFile() && f.getName().endsWith(".js") && f.length() > 0) {
+                        File dst = new File(shared, f.getName());
+                        if (!dst.exists() || dst.length() == 0) {
+                            try { copyFile(f, dst); dst.setReadable(true, false); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+            }
+        }
+        File legacySingle = new File(getScriptsDir(ctx), PvmLogBus.safeDirName(packageName) + ".js");
+        if (legacySingle.exists() && legacySingle.isFile() && legacySingle.length() > 0) {
+            File dst = new File(shared, "main.js");
+            if (!dst.exists() || dst.length() == 0) {
+                try { copyFile(legacySingle, dst); dst.setReadable(true, false); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    public static File getPackageScriptsDir(Context ctx, String packageName) {
+        migrateLegacyPackageScriptsIfNeeded(ctx, packageName);
+        return getSharedScriptsDir(ctx);
     }
 
     public static List<String> listSavedScripts(Context ctx, String packageName) {
@@ -363,25 +395,29 @@ public final class PvmFridaManager {
     }
 
     public static void saveNamedScript(Context ctx, String packageName, String scriptName, String script) {
-        if (ctx == null || packageName == null || packageName.isEmpty()) return;
+        if (ctx == null) return;
         String text = script != null ? script : "";
-        File f = getNamedScriptFile(ctx, packageName, scriptName);
-        try {
-            File parent = f.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            File tmp = new File(parent, f.getName() + ".tmp");
-            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
-                fos.write(text.getBytes(StandardCharsets.UTF_8));
-                fos.flush();
-                try { fos.getFD().sync(); } catch (Throwable ignored) {}
+        synchronized (SCRIPT_IO_LOCK) {
+            File f = getNamedScriptFile(ctx, packageName != null ? packageName : "_shared", scriptName);
+            File tmp = null;
+            try {
+                File parent = f.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                tmp = new File(parent, f.getName() + "." + System.nanoTime() + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                    fos.write(text.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                    try { fos.getFD().sync(); } catch (Throwable ignored) {}
+                }
+                if (!tmp.renameTo(f)) {
+                    writeUtf8(f, text);
+                    tmp.delete();
+                }
+                f.setReadable(true, false);
+            } catch (Throwable ignored) {
+                if (tmp != null && tmp.exists()) tmp.delete();
             }
-            if (f.exists()) f.delete();
-            if (!tmp.renameTo(f)) {
-                writeUtf8(f, text);
-                tmp.delete();
-            }
-            f.setReadable(true, false);
-        } catch (Throwable ignored) {}
+        }
     }
 
     public static void deleteNamedScript(Context ctx, String packageName, String scriptName) {
@@ -448,12 +484,25 @@ public final class PvmFridaManager {
 
         File cmdFile = new File(rtDir, "eval_cmd.js");
         File seqFile = new File(rtDir, "eval_seq.txt");
+        File doneFile = new File(rtDir, "eval_done.txt");
         File resumeFile = new File(rtDir, "resume_seq.txt");
 
+        if (doneFile.exists()) doneFile.delete();
         writeUtf8(cmdFile, code);
         cmdFile.setReadable(true, false);
         writeUtf8(seqFile, seq);
         seqFile.setReadable(true, false);
+        // Wait briefly for the JS runner to finish evaluating this script before dismissing the wait screen
+        if (!code.trim().isEmpty()) {
+            long deadline = System.currentTimeMillis() + 2000L;
+            while (System.currentTimeMillis() < deadline) {
+                if (doneFile.exists()) {
+                    String ack = readUtf8(doneFile, "").trim();
+                    if (seq.equals(ack)) break;
+                }
+                try { Thread.sleep(15L); } catch (InterruptedException ie) { break; }
+            }
+        }
         writeUtf8(resumeFile, seq);
         resumeFile.setReadable(true, false);
 
@@ -822,9 +871,7 @@ public final class PvmFridaManager {
             .remove(KEY_ACTIVE_SCRIPT_PREFIX + packageName)
             .remove(KEY_WAIT_ON_START_PREFIX + packageName)
             .apply();
-        deleteRecursive(getPackageScriptsDir(ctx, packageName));
-        File legacyScript = new File(getScriptsDir(ctx), PvmLogBus.safeDirName(packageName) + ".js");
-        if (legacyScript.exists()) legacyScript.delete();
+        // Preserve saved user scripts across app uninstall/reinstall and other app installs.
         File log = getFridaLogFile(ctx, packageName);
         if (log.exists()) log.delete();
         File cfgMirror = getConfigFile(ctx, packageName);
@@ -1213,24 +1260,63 @@ public final class PvmFridaManager {
                 System.load(rtGadget.getAbsolutePath());
                 PvmLogBus.logApp(hostCtx, packageName, PvmLogBus.LVL_EXEC, "FRIDA", "System.load OK — Frida Gadget active");
                 appendFridaLog(hostCtx, packageName, "INFO", "Frida Gadget loaded OK");
-                // Briefly sync guest startup with early Frida script without triggering the 3000ms ANR watchdog
-                if (!waitOnStart && userScript != null && !userScript.trim().isEmpty()) {
+                if (waitOnStart) {
+                    writeSessionStatus(hostCtx, packageName, STATE_WAITING, Process.myPid());
                     long waitStart = System.currentTimeMillis();
-                    long deadline = waitStart + 350L;
+                    // Hold beforeCreateApplication up to 4500ms so user/UI can tap Inject & Resume before onCreate;
+                    // if still waiting past that, keep the white Activity overlay up to avoid an OS BIND_APPLICATION ANR.
+                    long deadline = waitStart + 4500L;
+                    boolean resumedEarly = false;
+                    while (System.currentTimeMillis() < deadline) {
+                        String cur = readUtf8(resumeSeqFile, "0").trim();
+                        if (!cur.isEmpty() && !"0".equals(cur) && !cur.equals(sInitialResumeSeq)) {
+                            resumedEarly = true;
+                            break;
+                        }
+                        try { Thread.sleep(25L); } catch (InterruptedException ie) { break; }
+                    }
+                    if (resumedEarly) {
+                        sWaitingForUiScript = false;
+                        writeSessionStatus(hostCtx, packageName, STATE_RUNNING, Process.myPid());
+                        String msg = "Wait released in " + (System.currentTimeMillis() - waitStart) + "ms — starting app now";
+                        PvmLogBus.logApp(hostCtx, packageName, PvmLogBus.LVL_EXEC, "FRIDA", msg);
+                        appendFridaLog(hostCtx, packageName, "INFO", msg);
+                    } else {
+                        String msg = "Still waiting after 4500ms — handing off to White Screen Activity overlay (avoids ANR)";
+                        PvmLogBus.logApp(hostCtx, packageName, PvmLogBus.LVL_WARN, "FRIDA", msg);
+                        appendFridaLog(hostCtx, packageName, "WARN", msg);
+                    }
+                } else if (userScript != null && !userScript.trim().isEmpty()) {
+                    long waitStart = System.currentTimeMillis();
+                    long deadline = waitStart + 2500L;
                     boolean done = false;
                     while (System.currentTimeMillis() < deadline) {
                         if (earlyDoneFile.exists()) {
                             done = true;
                             break;
                         }
-                        try { Thread.sleep(15L); } catch (InterruptedException ie) { break; }
+                        try { Thread.sleep(10L); } catch (InterruptedException ie) { break; }
                     }
                     long waitedMs = Math.max(0L, System.currentTimeMillis() - waitStart);
-                    String syncMsg = done
-                        ? ("Early script ready in " + waitedMs + "ms — starting app now")
-                        : ("Early script still running after " + waitedMs + "ms — releasing app startup");
-                    PvmLogBus.logApp(hostCtx, packageName, done ? PvmLogBus.LVL_EXEC : PvmLogBus.LVL_WARN, "FRIDA", syncMsg);
-                    appendFridaLog(hostCtx, packageName, done ? "INFO" : "WARN", syncMsg);
+                    String doneState = done ? readUtf8(earlyDoneFile, "DONE").trim() : "TIMEOUT";
+                    String syncMsg;
+                    int logLvl;
+                    String fridaLvl;
+                    if (!done) {
+                        syncMsg = "Early script timed out after " + waitedMs + "ms — releasing app startup";
+                        logLvl = PvmLogBus.LVL_WARN;
+                        fridaLvl = "WARN";
+                    } else if ("ERR".equals(doneState)) {
+                        syncMsg = "Early script errored in " + waitedMs + "ms — check script log";
+                        logLvl = PvmLogBus.LVL_ERR;
+                        fridaLvl = "ERR";
+                    } else {
+                        syncMsg = "Early script complete in " + waitedMs + "ms — starting app now";
+                        logLvl = PvmLogBus.LVL_EXEC;
+                        fridaLvl = "INFO";
+                    }
+                    PvmLogBus.logApp(hostCtx, packageName, logLvl, "FRIDA", syncMsg);
+                    appendFridaLog(hostCtx, packageName, fridaLvl, syncMsg);
                 }
             } else {
                 // Listen Mode (TCP)
@@ -1391,6 +1477,10 @@ public final class PvmFridaManager {
         if (waitOnStart) {
             sb.append("  _writePvmLog('FRIDA', ['Paused on white screen — tap Inject & Resume in Fortify UI']);\n");
         }
+        sb.append("  var _evalDonePath = _seqPath.replace('eval_seq.txt', 'eval_done.txt');\n");
+        sb.append("  function _ackEval(seq) {\n");
+        sb.append("    try { var af = new File(_evalDonePath, 'w'); af.write(String(seq)); af.flush(); af.close(); } catch (e) {}\n");
+        sb.append("  }\n");
         sb.append("  var _lastSeq = '';\n");
         sb.append("  try { _lastSeq = File.readAllText(_seqPath).trim(); } catch (e) {}\n");
         sb.append("  setInterval(function () {\n");
@@ -1409,33 +1499,69 @@ public final class PvmFridaManager {
         sb.append("            console.error('[SCRIPT ERR]', evalErr.stack || evalErr.message || String(evalErr));\n");
         sb.append("          }\n");
         sb.append("        }\n");
+        sb.append("        _ackEval(cur);\n");
         sb.append("      }\n");
         sb.append("    } catch (e) {}\n");
-        sb.append("  }, 150);\n");
+        sb.append("  }, 50);\n");
         if (!waitOnStart && earlyScriptPath != null && !earlyScriptPath.isEmpty()) {
             sb.append("  var _earlyPath = '").append(escEarly).append("';\n");
             sb.append("  var _earlyDonePath = '").append(escEarlyDone).append("';\n");
-            sb.append("  function _signalEarlyDone() {\n");
+            sb.append("  var _earlyDoneSent = false;\n");
+            sb.append("  var _earlyPending = 0;\n");
+            sb.append("  var _earlyEvalDone = false;\n");
+            sb.append("  var _earlyHadErr = false;\n");
+            sb.append("  var _earlyTimer = null;\n");
+            sb.append("  function _signalEarlyDone(status) {\n");
+            sb.append("    if (_earlyDoneSent) return;\n");
+            sb.append("    _earlyDoneSent = true;\n");
+            sb.append("    if (_earlyTimer) { try { clearTimeout(_earlyTimer); } catch (e) {} _earlyTimer = null; }\n");
             sb.append("    if (!_earlyDonePath) return;\n");
-            sb.append("    try { var df = new File(_earlyDonePath, 'w'); df.write('DONE'); df.flush(); df.close(); } catch (e) {}\n");
+            sb.append("    var tag = status || (_earlyHadErr ? 'ERR' : 'DONE');\n");
+            sb.append("    try { var df = new File(_earlyDonePath, 'w'); df.write(tag); df.flush(); df.close(); } catch (e) {}\n");
             sb.append("  }\n");
+            sb.append("  function _maybeFinishEarly() {\n");
+            sb.append("    if (_earlyEvalDone && _earlyPending <= 0) {\n");
+            sb.append("      _signalEarlyDone(_earlyHadErr ? 'ERR' : 'DONE');\n");
+            sb.append("    }\n");
+            sb.append("  }\n");
+            sb.append("  try { if (typeof globalThis !== 'undefined') globalThis.__earlyDone = function () { _signalEarlyDone('DONE'); }; } catch (e) {}\n");
             sb.append("  var _earlyCode = '';\n");
             sb.append("  try { _earlyCode = File.readAllText(_earlyPath); } catch (_readErr) {}\n");
             sb.append("  if (_earlyCode && _earlyCode.trim().length > 0) {\n");
             sb.append("    var _t0 = Date.now();\n");
+            sb.append("    var _origPerform = (_javaReady && typeof Java.perform === 'function') ? Java.perform : null;\n");
+            sb.append("    _earlyTimer = setTimeout(function () { _signalEarlyDone(_earlyHadErr ? 'ERR' : 'DONE'); }, 2200);\n");
             sb.append("    try {\n");
             sb.append("      if (_javaReady) { try { _bindGuestClassLoader(); } catch (_be) {} }\n");
+            sb.append("      if (_origPerform) {\n");
+            sb.append("        Java.perform = function (fn) {\n");
+            sb.append("          if (typeof fn !== 'function') return _origPerform.call(Java, fn);\n");
+            sb.append("          _earlyPending++;\n");
+            sb.append("          return _origPerform.call(Java, function () {\n");
+            sb.append("            try { return fn.apply(this, arguments); }\n");
+            sb.append("            catch (_pe) { _earlyHadErr = true; console.error('[EARLY JAVA.PERFORM ERR]', _pe.stack || _pe.message || String(_pe)); }\n");
+            sb.append("            finally { _earlyPending--; _maybeFinishEarly(); }\n");
+            sb.append("          });\n");
+            sb.append("        };\n");
+            sb.append("      }\n");
             sb.append("      _writePvmLog('FRIDA', ['Running early script (' + _earlyCode.length + ' chars)...']);\n");
-            sb.append("      (0, eval)(_earlyCode);\n");
-            sb.append("      _writePvmLog('FRIDA', ['Early script evaluated OK in ' + (Date.now() - _t0) + 'ms']);\n");
+            sb.append("      var _earlyRes = (0, eval)(_earlyCode);\n");
+            sb.append("      if (_earlyRes && typeof _earlyRes.then === 'function') {\n");
+            sb.append("        _earlyPending++;\n");
+            sb.append("        _earlyRes.then(function () { _earlyPending--; _maybeFinishEarly(); }, function (_prErr) { _earlyHadErr = true; console.error('[EARLY PROMISE ERR]', _prErr && (_prErr.stack || _prErr.message) || String(_prErr)); _earlyPending--; _maybeFinishEarly(); });\n");
+            sb.append("      }\n");
+            sb.append("      _writePvmLog('FRIDA', ['Early script evaluated OK in ' + (Date.now() - _t0) + 'ms (pending=' + _earlyPending + ')']);\n");
             sb.append("    } catch (_earlyErr) {\n");
+            sb.append("      _earlyHadErr = true;\n");
             sb.append("      console.error('[EARLY SCRIPT ERR]', _earlyErr.stack || _earlyErr.message || String(_earlyErr));\n");
             sb.append("    } finally {\n");
-            sb.append("      _signalEarlyDone();\n");
+            sb.append("      if (_origPerform) { try { Java.perform = _origPerform; } catch (e) {} }\n");
+            sb.append("      _earlyEvalDone = true;\n");
+            sb.append("      _maybeFinishEarly();\n");
             sb.append("    }\n");
             sb.append("  } else {\n");
             sb.append("    _writePvmLog('WARN', ['Early script is empty (0 chars)']);\n");
-            sb.append("    _signalEarlyDone();\n");
+            sb.append("    _signalEarlyDone('DONE');\n");
             sb.append("  }\n");
         }
         sb.append("})();\n");

@@ -48,13 +48,17 @@ public:
     static void setIdentity(const StealthIdentity &id);
     static StealthIdentity identity();
     static std::string guestComm();
+    static std::vector<StealthPathRule> snapshotRules();
 
     // Rewrites host/container paths into plausible guest paths.
     // Always returns a string (original when no rule matched).
     static std::string rewritePath(const std::string &text);
+    static std::string rewritePathWithRules(const std::string &text,
+                                            const std::vector<StealthPathRule> &rules);
 
     // True when text still contains a container/host-only marker after rewriting.
     static bool isHiddenToken(const std::string &text);
+    static bool isHiddenTokenWithHost(const std::string &text, const std::string &hostPkg);
 
     static void reset();
 };

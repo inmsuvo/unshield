@@ -98,15 +98,14 @@ std::string StealthConfig::guestComm() {
     return name;
 }
 
-std::string StealthConfig::rewritePath(const std::string &text) {
-    if (text.empty()) return text;
+std::vector<StealthPathRule> StealthConfig::snapshotRules() {
+    std::lock_guard<std::mutex> lock(gLock);
+    return gRules;
+}
 
-    std::vector<StealthPathRule> rules;
-    {
-        std::lock_guard<std::mutex> lock(gLock);
-        rules = gRules;
-    }
-    if (rules.empty()) return text;
+std::string StealthConfig::rewritePathWithRules(const std::string &text,
+                                                const std::vector<StealthPathRule> &rules) {
+    if (text.empty() || rules.empty()) return text;
 
     std::string out = text;
     bool changed = true;
@@ -125,14 +124,14 @@ std::string StealthConfig::rewritePath(const std::string &text) {
     return out;
 }
 
-bool StealthConfig::isHiddenToken(const std::string &text) {
-    if (text.empty()) return false;
+std::string StealthConfig::rewritePath(const std::string &text) {
+    if (text.empty()) return text;
+    std::vector<StealthPathRule> rules = snapshotRules();
+    return rewritePathWithRules(text, rules);
+}
 
-    std::string hostPkg;
-    {
-        std::lock_guard<std::mutex> lock(gLock);
-        hostPkg = gIdentity.hostPkg;
-    }
+bool StealthConfig::isHiddenTokenWithHost(const std::string &text, const std::string &hostPkg) {
+    if (text.empty()) return false;
     if (!hostPkg.empty() && text.find(hostPkg) != std::string::npos) {
         return true;
     }
@@ -171,6 +170,17 @@ bool StealthConfig::isHiddenToken(const std::string &text) {
         }
     }
     return false;
+}
+
+bool StealthConfig::isHiddenToken(const std::string &text) {
+    if (text.empty()) return false;
+
+    std::string hostPkg;
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        hostPkg = gIdentity.hostPkg;
+    }
+    return isHiddenTokenWithHost(text, hostPkg);
 }
 
 void StealthConfig::reset() {

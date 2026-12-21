@@ -133,7 +133,15 @@ fun PvmWorkspaceScreen() {
 	var query by remember { mutableStateOf("") }
 	var gridMode by remember { mutableStateOf(true) }
 	
-	var selectedInspectorPkg by remember { mutableStateOf<String?>(null) }
+	val uiPrefs = remember(ctx) { ctx.getSharedPreferences("fortify_pvm_ui_prefs", Context.MODE_PRIVATE) }
+	var selectedInspectorPkg by remember {
+		mutableStateOf<String?>(uiPrefs.getString("last_selected_pkg", null))
+	}
+	LaunchedEffect(selectedInspectorPkg) {
+		if (!selectedInspectorPkg.isNullOrEmpty()) {
+			uiPrefs.edit().putString("last_selected_pkg", selectedInspectorPkg).apply()
+		}
+	}
 	
 	var actionTarget by remember { mutableStateOf<PvmUiApp?>(null) }
 	var infoTarget by remember { mutableStateOf<PvmUiApp?>(null) }
@@ -1911,6 +1919,7 @@ runningCount: Int
 	Column(
 	modifier = Modifier
 	.fillMaxSize()
+	.verticalScroll(rememberScrollState())
 	.padding(horizontal = FortifyUi.padH, vertical = 10.dp),
 	verticalArrangement = Arrangement.spacedBy(10.dp)
 	) {
@@ -2145,7 +2154,7 @@ runningCount: Int
 		}
 		
 		Surface(
-		modifier = Modifier.fillMaxWidth().weight(1f),
+		modifier = Modifier.fillMaxWidth().height(360.dp),
 		shape = RoundedCornerShape(FortifyUi.rMd),
 		color = FortifyUi.cSurface,
 		border = BorderStroke(1.dp, FortifyUi.cBorder)

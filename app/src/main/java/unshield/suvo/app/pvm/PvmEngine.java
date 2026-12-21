@@ -734,9 +734,9 @@ public final class PvmEngine {
 							int sl = (int) sc.readVarint();
 							if (sl > 0 && sc.pos + sl <= sc.end) sigCodeName = new String(raw, sc.pos, sl, StandardCharsets.UTF_8);
 							sc.pos = Math.min(sc.end, sc.pos + Math.max(0, sl));
-						} else if (sf == 6 && swt == 0) {
+						} else if (sf == 8 && swt == 0) {
 							hasFaultAddr = sc.readVarint() != 0L;
-						} else if (sf == 7 && swt == 0) {
+						} else if (sf == 9 && swt == 0) {
 							faultAddr = sc.readVarint();
 						} else {
 							sc.skipField(swt);
@@ -815,16 +815,16 @@ public final class PvmEngine {
 									int ff = (int) (ftag >>> 3);
 									int fwt = (int) (ftag & 7L);
 									if (ff == 1 && fwt == 0) relPc = fc.readVarint();
-									else if (ff == 2 && fwt == 2) {
-										int sl = (int) fc.readVarint();
-										if (sl > 0 && fc.pos + sl <= fc.end) fileName = new String(raw, fc.pos, sl, StandardCharsets.UTF_8);
-										fc.pos = Math.min(fc.end, fc.pos + Math.max(0, sl));
-									} else if (ff == 3 && fwt == 2) {
+									else if (ff == 4 && fwt == 2) {
 										int sl = (int) fc.readVarint();
 										if (sl > 0 && fc.pos + sl <= fc.end) funcName = new String(raw, fc.pos, sl, StandardCharsets.UTF_8);
 										fc.pos = Math.min(fc.end, fc.pos + Math.max(0, sl));
-									} else if (ff == 4 && fwt == 0) funcOff = fc.readVarint();
-									else fc.skipField(fwt);
+									} else if (ff == 5 && fwt == 0) funcOff = fc.readVarint();
+									else if (ff == 6 && fwt == 2) {
+										int sl = (int) fc.readVarint();
+										if (sl > 0 && fc.pos + sl <= fc.end) fileName = new String(raw, fc.pos, sl, StandardCharsets.UTF_8);
+										fc.pos = Math.min(fc.end, fc.pos + Math.max(0, sl));
+									} else fc.skipField(fwt);
 								}
 								StringBuilder fb = new StringBuilder();
 								fb.append(String.format(Locale.US, "#%02d pc %016x  %s", frames.size(), relPc, fileName.isEmpty() ? "<anonymous>" : fileName));

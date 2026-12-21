@@ -178,6 +178,8 @@ std::string sanitizeMaps(const std::string &raw) {
     out.reserve(raw.size());
     size_t start = 0;
     const bool hideLibs = StealthConfig::hasFlag(StealthFlags::HIDE_LIBS);
+    const std::vector<StealthPathRule> rules = StealthConfig::snapshotRules();
+    const std::string hostPkg = StealthConfig::identity().hostPkg;
     while (start < raw.size()) {
         size_t nl = raw.find('\n', start);
         std::string line = (nl == std::string::npos)
@@ -187,8 +189,8 @@ std::string sanitizeMaps(const std::string &raw) {
 
         if (line.empty()) continue;
 
-        std::string rewritten = StealthConfig::rewritePath(line);
-        if (hideLibs && StealthConfig::isHiddenToken(rewritten)) {
+        std::string rewritten = StealthConfig::rewritePathWithRules(line, rules);
+        if (hideLibs && StealthConfig::isHiddenTokenWithHost(rewritten, hostPkg)) {
             // Drop host/container-only mappings entirely.
             continue;
         }
@@ -241,6 +243,8 @@ std::string sanitizeStatLine(const std::string &line) {
 std::string sanitizeEnviron(const std::string &raw) {
     std::string out;
     size_t start = 0;
+    const std::vector<StealthPathRule> rules = StealthConfig::snapshotRules();
+    const std::string hostPkg = StealthConfig::identity().hostPkg;
     while (start < raw.size()) {
         size_t nul = raw.find('\0', start);
         std::string entry = (nul == std::string::npos)
@@ -249,8 +253,8 @@ std::string sanitizeEnviron(const std::string &raw) {
         start = (nul == std::string::npos) ? raw.size() : nul + 1;
         if (entry.empty()) continue;
 
-        std::string rewritten = StealthConfig::rewritePath(entry);
-        if (StealthConfig::isHiddenToken(rewritten)) {
+        std::string rewritten = StealthConfig::rewritePathWithRules(entry, rules);
+        if (StealthConfig::isHiddenTokenWithHost(rewritten, hostPkg)) {
             continue;
         }
         out += rewritten;
@@ -263,6 +267,7 @@ std::string sanitizeMounts(const std::string &raw) {
     std::string out;
     out.reserve(raw.size());
     size_t start = 0;
+    const std::vector<StealthPathRule> rules = StealthConfig::snapshotRules();
     while (start < raw.size()) {
         size_t nl = raw.find('\n', start);
         std::string line = (nl == std::string::npos)
@@ -271,7 +276,7 @@ std::string sanitizeMounts(const std::string &raw) {
         bool hasNl = (nl != std::string::npos);
         start = hasNl ? nl + 1 : raw.size();
 
-        out += StealthConfig::rewritePath(line);
+        out += StealthConfig::rewritePathWithRules(line, rules);
         if (hasNl) out += '\n';
     }
     return out;

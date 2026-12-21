@@ -136,18 +136,20 @@ class SoraEditorActivity : ComponentActivity() {
         autoSaveInitialText = currentText
         val path = autoSaveFilePath
         if (!path.isNullOrEmpty()) {
+            var tmp: File? = null
             try {
                 val f = File(path)
                 f.parentFile?.let { if (!it.exists()) it.mkdirs() }
-                val tmp = File(f.parentFile, f.name + ".tmp")
+                tmp = File(f.parentFile, f.name + "." + System.nanoTime() + ".tmp")
                 tmp.writeText(currentText, Charsets.UTF_8)
-                if (f.exists()) f.delete()
                 if (!tmp.renameTo(f)) {
                     f.writeText(currentText, Charsets.UTF_8)
                     tmp.delete()
                 }
                 f.setReadable(true, false)
-            } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+                try { tmp?.delete() } catch (_: Throwable) {}
+            }
         } else {
             val h = autoSaveHandler
             if (h != null) {
@@ -487,6 +489,7 @@ class SoraEditorActivity : ComponentActivity() {
                             saving = false
                             if (err == null) {
                                 baselineText = currentText
+                                autoSaveInitialText = currentText
                                 modified = false
                                 Toast.makeText(this@SoraEditorActivity, "Saved", Toast.LENGTH_SHORT).show()
                                 if (closeAfter) finish()

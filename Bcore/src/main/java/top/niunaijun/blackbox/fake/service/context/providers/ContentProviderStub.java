@@ -52,16 +52,12 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             // ONLY replace the calling package / AttributionSource.
             // Never overwrite SQL selections, projections, sortOrder, MIME types,
             // or openFile() mode strings ("r", "w", etc.).
-            if (!"call".equals(methodName)) {
-                if (args[0] instanceof String) {
-                    String hostPkg = BlackBoxCore.getHostPkg();
-                    String calling = (String) args[0];
-                    if (calling != null && !calling.equals(hostPkg)
-                            && !isSystemProviderAuthority(calling)
-                            && calling.equals(BlackBoxCore.getHostPkg())) {
-                        args[0] = mAppPkg;
-                    }
+            if (args[0] instanceof String) {
+                String calling = (String) args[0];
+                if (BlackBoxCore.get().isInstalled(calling, BlackBoxCore.getUserId())) {
+                    args[0] = mAppPkg;
                 }
+            } else if (!"call".equals(methodName)) {
                 MethodParameterUtils.replaceFirstAppPkg(args);
             }
             AttributionSourceUtils.fixAttributionSourceInArgs(args);
@@ -105,16 +101,6 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         }
     }
 
-    private boolean isSystemProviderAuthority(String authority) {
-        if (authority == null) return false;
-        return authority.equals("settings") ||
-                authority.equals("settings_global") ||
-                authority.equals("settings_system") ||
-                authority.equals("settings_secure") ||
-                authority.equals("media") ||
-                authority.equals("telephony") ||
-                authority.startsWith("android.provider.Settings");
-    }
 
     private boolean isUidMismatchError(Throwable error) {
         if (error == null) return false;
