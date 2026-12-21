@@ -1300,22 +1300,20 @@ public final class PvmFridaManager {
                     long waitedMs = Math.max(0L, System.currentTimeMillis() - waitStart);
                     String doneState = done ? readUtf8(earlyDoneFile, "DONE").trim() : "TIMEOUT";
                     String syncMsg;
-                    int logLvl;
                     String fridaLvl;
                     if (!done) {
                         syncMsg = "Early script timed out after " + waitedMs + "ms — releasing app startup";
-                        logLvl = PvmLogBus.LVL_WARN;
                         fridaLvl = "WARN";
+                        PvmLogBus.logApp(hostCtx, packageName, PvmLogBus.LVL_WARN, "FRIDA", syncMsg);
                     } else if ("ERR".equals(doneState)) {
                         syncMsg = "Early script errored in " + waitedMs + "ms — check script log";
-                        logLvl = PvmLogBus.LVL_ERR;
                         fridaLvl = "ERR";
+                        PvmLogBus.logApp(hostCtx, packageName, PvmLogBus.LVL_ERR, "FRIDA", syncMsg);
                     } else {
                         syncMsg = "Early script complete in " + waitedMs + "ms — starting app now";
-                        logLvl = PvmLogBus.LVL_EXEC;
                         fridaLvl = "INFO";
+                        PvmLogBus.logApp(hostCtx, packageName, PvmLogBus.LVL_EXEC, "FRIDA", syncMsg);
                     }
-                    PvmLogBus.logApp(hostCtx, packageName, logLvl, "FRIDA", syncMsg);
                     appendFridaLog(hostCtx, packageName, fridaLvl, syncMsg);
                 }
             } else {

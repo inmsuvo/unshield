@@ -180,6 +180,12 @@ public final class PvmLogBus {
     }
 
 
+
+    /** Alias used by older call sites; level is String (EXEC/WARN/ERR/...). */
+    public static void log(Context ctx, String packageName, String level, String tag, String message) {
+        logApp(ctx, packageName, level, tag, message);
+    }
+
     public static void logApp(Context ctx, String packageName, String level, String tag, String message) {
         if (ctx == null || packageName == null || packageName.isEmpty() || message == null) return;
         String ts = TIME_FMT.get().format(new Date());
