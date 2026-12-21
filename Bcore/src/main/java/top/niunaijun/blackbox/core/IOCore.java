@@ -142,6 +142,13 @@ public class IOCore {
                 if (realApkParent != null) {
                     rule.put(fakeApkDir, realApkParent.getAbsolutePath());
                 }
+                // Materialize fake path so Shield / native open(sourceDir) works
+                // even before IO hooks (hardlink preferred, copy fallback).
+                try {
+                    materializeFakeApk(realBaseApk, fakeApkDir, fakeBaseApk);
+                } catch (Throwable t) {
+                    android.util.Log.w("IOCore", "materializeFakeApk failed: " + t.getMessage());
+                }
             }
 
             
@@ -244,6 +251,42 @@ public class IOCore {
             f.setAccessible(true);
             f.set(target, value);
         } catch (Throwable ignored) {
+        }
+    }
+
+
+    private static void materializeFakeApk(String realBaseApk, String fakeApkDir, String fakeBaseApk) {
+        if (TextUtils.isEmpty(realBaseApk) || TextUtils.isEmpty(fakeBaseApk)) return;
+        File real = new File(realBaseApk);
+        if (!real.isFile()) return;
+        File dir = new File(fakeApkDir);
+        if (!dir.exists() && !dir.mkdirs()) {
+            return;
+        }
+        File fake = new File(fakeBaseApk);
+        if (fake.isFile() && fake.length() == real.length()) {
+            return;
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                try {
+                    android.system.Os.link(real.getAbsolutePath(), fake.getAbsolutePath());
+                    fake.setReadable(true, false);
+                    return;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        try {
+            java.io.InputStream in = new java.io.FileInputStream(real);
+            java.io.OutputStream out = new java.io.FileOutputStream(fake);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close();
+            out.close();
+            fake.setReadable(true, false);
+        } catch (Throwable t) {
+            android.util.Log.w("IOCore", "copy fake apk failed: " + t.getMessage());
         }
     }
 
