@@ -10,6 +10,8 @@
 #include <Hook/DexFileHook.h>
 #include <Hook/RuntimeHook.h>
 #include "Hook/IdentityHook.h"
+#include "Utils/ExitGuard.h"
+
 #include "Utils/StealthConfig.h"
 #include "Utils/ProcFsSanitizer.h"
 #include "Utils/HexDump.h"
@@ -69,6 +71,9 @@ JavaVM *BoxCore::getJavaVM() {
     return VMEnv.vm;
 }
 
+// from VirtualSpoof.cpp
+extern void install_property_get_hook();
+
 void nativeHook(JNIEnv *env) {
     BaseHook::init(env);
     UnixFileSystemHook::init(env);
@@ -78,6 +83,10 @@ void nativeHook(JNIEnv *env) {
 
     BinderHook::init(env);
     DexFileHook::init(env);
+
+    // Anti-emulator / anti-virtual self-kill + property spoof
+    ExitGuard_install();
+    install_property_get_hook();
 }
 
 void hideXposed(JNIEnv *env, jclass clazz) {

@@ -87,6 +87,39 @@ public class BuildPropProxy extends ClassInvocationStub {
         // Sensor / camera hints some detectors check
         SPOOF.put("ro.hardware.sensors", "panther");
         SPOOF.put("ro.hardware.camera", "google");
+
+        // Extra detector keys
+        SPOOF.put("ro.boot.hardware", "tensor");
+        SPOOF.put("ro.boot.hardware.sku", "G0B96");
+        SPOOF.put("ro.boot.hardware.revision", "MP1.0");
+        SPOOF.put("ro.boot.revision", "MP1.0");
+        SPOOF.put("ro.revision", "MP1.0");
+        SPOOF.put("ro.boot.verifiedbootstate", "green");
+        SPOOF.put("ro.boot.flash.locked", "1");
+        SPOOF.put("ro.boot.vbmeta.device_state", "locked");
+        SPOOF.put("ro.secure", "1");
+        SPOOF.put("ro.debuggable", "0");
+        SPOOF.put("ro.adb.secure", "1");
+        SPOOF.put("sys.usb.config", "mtp,adb");
+        SPOOF.put("sys.usb.state", "mtp,adb");
+        SPOOF.put("gsm.sim.state", "READY");
+        SPOOF.put("gsm.sim.operator.numeric", "310260");
+        SPOOF.put("gsm.sim.operator.alpha", "T-Mobile");
+        SPOOF.put("gsm.operator.numeric", "310260");
+        SPOOF.put("gsm.operator.alpha", "T-Mobile");
+        SPOOF.put("gsm.network.type", "LTE");
+        SPOOF.put("ro.telephony.default_network", "26");
+        SPOOF.put("ril.product_code", "panther");
+        SPOOF.put("ro.crypto.state", "encrypted");
+        SPOOF.put("ro.crypto.type", "file");
+        SPOOF.put("vold.has_adoptable", "0");
+        SPOOF.put("ro.build.characteristics", "nosdcard");
+        SPOOF.put("ro.product.first_api_level", "33");
+        SPOOF.put("ro.board.first_api_level", "33");
+        SPOOF.put("ro.vendor.build.fingerprint",
+                "google/panther/panther:14/UQ1A.240205.002/11224170:user/release-keys");
+        SPOOF.put("ro.system.build.fingerprint",
+                "google/panther/panther:14/UQ1A.240205.002/11224170:user/release-keys");
     }
 
     public BuildPropProxy() {

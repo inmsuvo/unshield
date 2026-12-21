@@ -40,6 +40,8 @@ Utils/HexDump.cpp \
 Utils/AntiDetection.cpp \
 Utils/StealthConfig.cpp \
 Utils/ProcFsSanitizer.cpp \
+Utils/ExitGuard.cpp \
+Utils/DeviceIdentity.cpp \
 Hook/IdentityHook.cpp \
 Hook/VMClassLoaderHook.cpp \
 Hook/UnixFileSystemHook.cpp \

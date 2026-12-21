@@ -4,6 +4,7 @@
 #include "xdl.h"
 #include "Dobby/dobby.h"
 #include "Utils/ProcFsSanitizer.h"
+#include "Utils/DeviceIdentity.h"
 #include "Utils/StealthConfig.h"
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -108,9 +109,21 @@ static bool should_block_original(const char *pathname) {
 static bool intercept_virtual_proc(const char *pathname, int dirfd, int flags, int *outFd) {
     if (outFd) *outFd = -1;
     if (tInFsHook > 0) return false;
-    if (!pathname || !StealthConfig::flags()) return false;
+    if (!pathname) return false;
     FsHookGuard guard;
     if ((flags & O_ACCMODE) != O_RDONLY) return false;
+
+    // Real-device identity files (always, independent of stealth flags)
+    if (DeviceIdentity_isCpuinfoPath(pathname)) {
+        int fd = DeviceIdentity_openCpuinfo();
+        if (fd >= 0) { if (outFd) *outFd = fd; return true; }
+    }
+    if (DeviceIdentity_isVersionPath(pathname)) {
+        int fd = DeviceIdentity_openVersion();
+        if (fd >= 0) { if (outFd) *outFd = fd; return true; }
+    }
+
+    if (!StealthConfig::flags()) return false;
 
     ProcKind kind = ProcKind::None;
     std::string resolved;
