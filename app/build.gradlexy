@@ -1,0 +1,110 @@
+nano app/src/main/java/unshield/suvo/app/mitm/MitmProxyEngine.javaplugins 
+    { id 'com.android.application' id 'org.jetbrains.kotlin.android' id 
+    'org.jetbrains.kotlin.plugin.compose'
+nano app/src/main/java/unshield/suvo/app/mitm/MitmVpnService.java} nano 
+app/src/main/java/unshield/suvo/app/pvm/PvmEngine.java android { nano 
+app/src/main/java/unshield/suvo/app/ui/MitmTab.kt namespace 
+'unshield.suvo.app'
+nano app/src/test/java/unshield/suvo/app/UnshieldCoreUnitTest.java    compileSdk 35
+
+    defaultConfig {
+        applicationId 'unshield.suvo.app'
+        minSdk 24
+        targetSdk 28
+        versionCode 1
+<<<<<<< HEAD
+        versionName '1.0'
+=======
+        versionName '1.1'
+>>>>>>> 40849d8 (okk.  job)
+        multiDexEnabled true
+    }
+
+    // Build 5 APKs: 4 compact per-ABI APKs + 1 universal APK
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
+            universalApk true
+        }
+    }
+
+    signingConfigs {
+        release {
+            def ks = file("src/main/assets/debug.jks")
+            if (ks.exists()) {
+                storeFile ks
+                storePassword "suvo12345"
+                keyAlias "suvo"
+                keyPassword "suvo12345"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+
+    buildFeatures { compose true
+        buildConfig true }
+
+    lint {
+        disable 'ExpiredTargetSdkVersion'
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += ['**/libandroidx.graphics.path.so']
+            keepDebugSymbols += ['**/libfortifyscan.so']
+        }
+        resources {
+            excludes += ['META-INF/*.kotlin_module', 'META-INF/DEPENDENCIES',
+                         'META-INF/LICENSE*', 'META-INF/NOTICE*',
+                         '**/libandroidx.graphics.path.so']
+        }
+    }
+}
+
+dependencies {
+    implementation project(':Bcore')
+    implementation 'org.smali:dexlib2:2.5.2'
+    implementation 'com.google.guava:guava:32.1.3-android'
+    implementation 'com.android.tools.build:apksig:8.5.2'
+    implementation 'io.github.reandroid:ARSCLib:1.+'
+    implementation 'net.lingala.zip4j:zip4j:2.11.5'
+
+    implementation "io.github.Rosemoe.sora-editor:editor:0.23.4"
+    implementation "org.smali:baksmali:2.5.2"
+    implementation "org.smali:smali:2.5.2"
+
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
+    implementation 'androidx.activity:activity-compose:1.9.3'
+    implementation platform('androidx.compose:compose-bom:2024.09.03')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.browser:browser:1.8.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

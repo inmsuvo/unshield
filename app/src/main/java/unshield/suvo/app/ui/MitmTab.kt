@@ -64,6 +64,11 @@ fun MitmWorkspaceScreen() {
     var portText by remember { mutableStateOf(engine.port.toString()) }
     var decryptHttps by remember { mutableStateOf(engine.isDecryptHttps) }
     var autoBypass by remember { mutableStateOf(engine.isAutoBypassPinned) }
+<<<<<<< HEAD
+=======
+    var deepTunCapture by remember { mutableStateOf(engine.isDeepTunCapture) }
+    var blockQuic by remember { mutableStateOf(engine.isBlockQuic) }
+>>>>>>> 40849d8 (okk.  job)
     var bypassedCount by remember { mutableIntStateOf(engine.bypassedHostCount) }
 
     val vpnPermLauncher = rememberLauncherForActivityResult(
@@ -109,6 +114,11 @@ fun MitmWorkspaceScreen() {
                 lastError = engine.lastError
                 decryptHttps = engine.isDecryptHttps
                 autoBypass = engine.isAutoBypassPinned
+<<<<<<< HEAD
+=======
+                deepTunCapture = engine.isDeepTunCapture
+                blockQuic = engine.isBlockQuic
+>>>>>>> 40849d8 (okk.  job)
                 bypassedCount = engine.bypassedHostCount
                 flows = engine.flowsSnapshot
             }
@@ -320,13 +330,22 @@ fun MitmWorkspaceScreen() {
                     )
                 } else {
                     FortifySecondaryBtn(
+<<<<<<< HEAD
                         label = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Connect Device via Local VPN Proxy" else "Local VPN Proxy (Android 10+)",
+=======
+                        label = if (deepTunCapture) "Connect Device via Deep MITM VPN" else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Connect Device via Local VPN Proxy" else "Local VPN Proxy (Enable Deep TUN)",
+>>>>>>> 40849d8 (okk.  job)
                         icon = Icons.Filled.VpnLock,
                         height = 42.dp,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
+<<<<<<< HEAD
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                                 Toast.makeText(ctx, "Local VPN HTTP Proxy needs Android 10+. Use Wi-Fi Proxy 127.0.0.1:$portText.", Toast.LENGTH_LONG).show()
+=======
+                            if (!deepTunCapture && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                                Toast.makeText(ctx, "Proxy-only VPN needs Android 10+. Enable Deep TUN Capture or set Wi-Fi Proxy 127.0.0.1:$portText.", Toast.LENGTH_LONG).show()
+>>>>>>> 40849d8 (okk.  job)
                                 return@FortifySecondaryBtn
                             }
                             val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: MitmProxyEngine.DEFAULT_PORT
@@ -346,6 +365,109 @@ fun MitmWorkspaceScreen() {
 
                 Spacer(Modifier.height(10.dp))
 
+<<<<<<< HEAD
+=======
+                // Deep TUN Transparent Capture toggle (captures Flutter, Cronet, NO_PROXY & native apps)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(FortifyUi.rMd),
+                    color = FortifyUi.cSurfaceAlt
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !deepTunCapture
+                                deepTunCapture = next
+                                engine.isDeepTunCapture = next
+                                if (MitmVpnService.isVpnActive()) {
+                                    val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: MitmProxyEngine.DEFAULT_PORT
+                                    MitmVpnService.start(ctx, portNum)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Deep TUN Capture (All Apps)",
+                                color = FortifyUi.cBone,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (deepTunCapture)
+                                    "Captures Flutter, native & NO_PROXY apps via transparent TUN + SNI"
+                                else
+                                    "Proxy-only mode — apps ignoring system proxy will bypass MITM",
+                                color = FortifyUi.cTextMuted,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = deepTunCapture,
+                            onCheckedChange = { next ->
+                                deepTunCapture = next
+                                engine.isDeepTunCapture = next
+                                if (MitmVpnService.isVpnActive()) {
+                                    val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: MitmProxyEngine.DEFAULT_PORT
+                                    MitmVpnService.start(ctx, portNum)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Block QUIC / HTTP3 (UDP 443) toggle
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(FortifyUi.rMd),
+                    color = FortifyUi.cSurfaceAlt
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !blockQuic
+                                blockQuic = next
+                                engine.isBlockQuic = next
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Block QUIC / HTTP3 (UDP 443)",
+                                color = FortifyUi.cBone,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (blockQuic)
+                                    "Forces Cronet & HTTP/3 apps to fall back to inspectable TCP HTTPS"
+                                else
+                                    "Allows UDP 443 QUIC traffic to pass through uninspected",
+                                color = FortifyUi.cTextMuted,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = blockQuic,
+                            onCheckedChange = { next ->
+                                blockQuic = next
+                                engine.isBlockQuic = next
+                            }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+>>>>>>> 40849d8 (okk.  job)
                 // Smart Auto-Bypass Pinned / Non-TLS Hosts toggle
                 Surface(
                     modifier = Modifier.fillMaxWidth(),

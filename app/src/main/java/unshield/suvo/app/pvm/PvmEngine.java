@@ -238,6 +238,27 @@ public final class PvmEngine {
 						PvmLogBus.logApp(app, packageName, PvmLogBus.LVL_EXEC, "PROC",
 						"Process started: " + processName + " (pid=" + android.os.Process.myPid() + ")");
 					} catch (Throwable ignored) {}
+<<<<<<< HEAD
+=======
+					try {
+						int mitmPort = unshield.suvo.app.mitm.MitmProxyEngine.readActiveProxyPort(app);
+						if (mitmPort > 0) {
+							String portStr = String.valueOf(mitmPort);
+							System.setProperty("http.proxyHost", "127.0.0.1");
+							System.setProperty("http.proxyPort", portStr);
+							System.setProperty("https.proxyHost", "127.0.0.1");
+							System.setProperty("https.proxyPort", portStr);
+							System.setProperty("http.nonProxyHosts", "127.0.0.1|localhost");
+							PvmLogBus.logApp(app, packageName, PvmLogBus.LVL_IO, "MITM",
+							"Routed PVM HTTP/HTTPS proxy -> 127.0.0.1:" + mitmPort);
+						} else {
+							System.clearProperty("http.proxyHost");
+							System.clearProperty("http.proxyPort");
+							System.clearProperty("https.proxyHost");
+							System.clearProperty("https.proxyPort");
+						}
+					} catch (Throwable ignored) {}
+>>>>>>> 40849d8 (okk.  job)
 					if (context != null) {
 						try {
 							ClassLoader cl = context.getClassLoader();

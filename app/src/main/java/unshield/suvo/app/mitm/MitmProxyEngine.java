@@ -14,6 +14,12 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+<<<<<<< HEAD
+=======
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+>>>>>>> 40849d8 (okk.  job)
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -72,6 +78,7 @@ public final class MitmProxyEngine {
     private final Object flowsLock = new Object();
     private final Deque<HttpFlow> flows = new ArrayDeque<>(MAX_FLOWS);
 
+<<<<<<< HEAD
     private volatile ServerSocket serverSocket;
     private volatile ExecutorService pool;
     private volatile Thread acceptThread;
@@ -79,6 +86,47 @@ public final class MitmProxyEngine {
     private volatile boolean decryptHttps = true;
     private volatile boolean autoBypassPinned = true;
     private final java.util.Set<String> bypassedHosts = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+=======
+    public interface SocketProtector {
+        boolean protect(Socket socket);
+    }
+
+    private static final String ACTIVE_PROXY_STATE_FILE = "mitm_active_proxy.txt";
+
+    private static final class TunMeta {
+        final String dstIp;
+        final int dstPort;
+        final String sniHost;
+        final int protocol;
+        final int clientUid;
+        final long createdMs;
+
+        TunMeta(String dstIp, int dstPort, String sniHost, int protocol, int clientUid) {
+            this.dstIp = dstIp != null ? dstIp : "";
+            this.dstPort = dstPort;
+            this.sniHost = sniHost != null ? sniHost : "";
+            this.protocol = protocol;
+            this.clientUid = clientUid;
+            this.createdMs = System.currentTimeMillis();
+        }
+    }
+
+    private volatile ServerSocket serverSocket;
+    private volatile ServerSocket transparentServerSocket;
+    private volatile int transparentPort = -1;
+    private volatile ExecutorService pool;
+    private volatile Thread acceptThread;
+    private volatile Thread transparentAcceptThread;
+    private volatile int listenPort = DEFAULT_PORT;
+    private volatile boolean decryptHttps = true;
+    private volatile boolean autoBypassPinned = true;
+    private volatile boolean deepTunCapture = true;
+    private volatile boolean blockQuic = true;
+    private volatile SocketProtector socketProtector;
+    private final java.util.Set<String> bypassedHosts = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+    private final java.util.concurrent.ConcurrentHashMap<Integer, TunMeta> tunMetaByLocalPort = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, String> dnsHostByIp = new java.util.concurrent.ConcurrentHashMap<>();
+>>>>>>> 40849d8 (okk.  job)
     private volatile String lastError = "";
 
     private static final class AppIdentity {
@@ -205,6 +253,102 @@ public final class MitmProxyEngine {
         revision.incrementAndGet();
     }
 
+<<<<<<< HEAD
+=======
+    public boolean isDeepTunCapture() {
+        return deepTunCapture;
+    }
+
+    public void setDeepTunCapture(boolean enabled) {
+        this.deepTunCapture = enabled;
+        revision.incrementAndGet();
+    }
+
+    public boolean isBlockQuic() {
+        return blockQuic;
+    }
+
+    public void setBlockQuic(boolean enabled) {
+        this.blockQuic = enabled;
+        revision.incrementAndGet();
+    }
+
+    public int getTransparentPort() {
+        return transparentPort;
+    }
+
+    public void setSocketProtector(SocketProtector protector) {
+        this.socketProtector = protector;
+    }
+
+    private void protectSocket(Socket s) {
+        SocketProtector p = this.socketProtector;
+        if (p != null && s != null) {
+            try {
+                p.protect(s);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public void registerTunMeta(int localBridgePort, String dstIp, int dstPort, String sniHost, int protocol, int clientUid) {
+        if (tunMetaByLocalPort.size() > 512) {
+            long cutoff = System.currentTimeMillis() - 30_000L;
+            tunMetaByLocalPort.entrySet().removeIf(e -> e.getValue().createdMs < cutoff);
+        }
+        tunMetaByLocalPort.put(localBridgePort, new TunMeta(dstIp, dstPort, sniHost, protocol, clientUid));
+    }
+
+    public void recordDnsMapping(String ip, String host) {
+        if (ip == null || ip.isEmpty() || host == null || host.isEmpty()) return;
+        if (dnsHostByIp.size() > 512) dnsHostByIp.clear();
+        dnsHostByIp.put(ip.trim(), host.trim().toLowerCase(Locale.US));
+    }
+
+    public String lookupDnsHost(String ip) {
+        if (ip == null || ip.isEmpty()) return "";
+        String h = dnsHostByIp.get(ip.trim());
+        return h != null ? h : "";
+    }
+
+    private void writeActiveProxyState(int port) {
+        if (appContext == null) return;
+        try {
+            File f = new File(appContext.getFilesDir(), ACTIVE_PROXY_STATE_FILE);
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write(("127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void clearActiveProxyState() {
+        if (appContext == null) return;
+        try {
+            File f = new File(appContext.getFilesDir(), ACTIVE_PROXY_STATE_FILE);
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {}
+    }
+
+    public static int readActiveProxyPort(Context ctx) {
+        if (ctx == null) return -1;
+        try {
+            File f = new File(ctx.getFilesDir(), ACTIVE_PROXY_STATE_FILE);
+            if (!f.exists() || f.length() == 0 || f.length() > 64) return -1;
+            byte[] buf = new byte[(int) f.length()];
+            try (FileInputStream fis = new FileInputStream(f)) {
+                int n = fis.read(buf);
+                if (n <= 0) return -1;
+                String s = new String(buf, 0, n, StandardCharsets.US_ASCII).trim();
+                int idx = s.lastIndexOf(':');
+                String portStr = idx >= 0 ? s.substring(idx + 1) : s;
+                int p = Integer.parseInt(portStr.trim());
+                return (p >= 1024 && p <= 65535) ? p : -1;
+            }
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+>>>>>>> 40849d8 (okk.  job)
     public void addBypassedHost(String host) {
         if (host == null || host.trim().isEmpty()) return;
         bypassedHosts.add(host.trim().toLowerCase(Locale.US));
@@ -264,15 +408,37 @@ public final class MitmProxyEngine {
             ServerSocket ss = new ServerSocket();
             ss.setReuseAddress(true);
             ss.bind(new InetSocketAddress(loopback, clampedPort), 64);
+<<<<<<< HEAD
             this.serverSocket = ss;
             this.pool = Executors.newCachedThreadPool();
             running.set(true);
+=======
+
+            ServerSocket tss = new ServerSocket();
+            tss.setReuseAddress(true);
+            tss.bind(new InetSocketAddress(loopback, 0), 64);
+
+            this.serverSocket = ss;
+            this.transparentServerSocket = tss;
+            this.transparentPort = tss.getLocalPort();
+            this.pool = Executors.newCachedThreadPool();
+            running.set(true);
+            writeActiveProxyState(clampedPort);
+>>>>>>> 40849d8 (okk.  job)
             revision.incrementAndGet();
 
             Thread t = new Thread(() -> acceptLoop(ss), "Fortify-MITM-Accept");
             t.setDaemon(true);
             this.acceptThread = t;
             t.start();
+<<<<<<< HEAD
+=======
+
+            Thread tt = new Thread(() -> transparentAcceptLoop(tss), "Fortify-MITM-TunAccept");
+            tt.setDaemon(true);
+            this.transparentAcceptThread = tt;
+            tt.start();
+>>>>>>> 40849d8 (okk.  job)
             return null;
         } catch (Throwable e) {
             lastError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
@@ -284,6 +450,10 @@ public final class MitmProxyEngine {
 
     public synchronized void stop() {
         running.set(false);
+<<<<<<< HEAD
+=======
+        clearActiveProxyState();
+>>>>>>> 40849d8 (okk.  job)
         ServerSocket ss = this.serverSocket;
         this.serverSocket = null;
         if (ss != null) {
@@ -292,12 +462,29 @@ public final class MitmProxyEngine {
             } catch (Throwable ignored) {
             }
         }
+<<<<<<< HEAD
+=======
+        ServerSocket tss = this.transparentServerSocket;
+        this.transparentServerSocket = null;
+        this.transparentPort = -1;
+        if (tss != null) {
+            try {
+                tss.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        tunMetaByLocalPort.clear();
+>>>>>>> 40849d8 (okk.  job)
         ExecutorService p = this.pool;
         this.pool = null;
         if (p != null) {
             p.shutdownNow();
         }
         acceptThread = null;
+<<<<<<< HEAD
+=======
+        transparentAcceptThread = null;
+>>>>>>> 40849d8 (okk.  job)
         revision.incrementAndGet();
     }
 
@@ -325,6 +512,29 @@ public final class MitmProxyEngine {
         revision.incrementAndGet();
     }
 
+<<<<<<< HEAD
+=======
+    private void updateFlowById(long targetId, HttpFlow updated) {
+        synchronized (flowsLock) {
+            if (flows.isEmpty()) return;
+            List<HttpFlow> copy = new ArrayList<>(flows);
+            boolean replaced = false;
+            for (int i = 0; i < copy.size(); i++) {
+                if (copy.get(i).id == targetId) {
+                    copy.set(i, updated);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (replaced) {
+                flows.clear();
+                flows.addAll(copy);
+            }
+        }
+        revision.incrementAndGet();
+    }
+
+>>>>>>> 40849d8 (okk.  job)
     private void acceptLoop(ServerSocket ss) {
         while (running.get() && !ss.isClosed()) {
             try {
@@ -344,6 +554,77 @@ public final class MitmProxyEngine {
         }
     }
 
+<<<<<<< HEAD
+=======
+    private void transparentAcceptLoop(ServerSocket tss) {
+        while (running.get() && !tss.isClosed()) {
+            try {
+                Socket client = tss.accept();
+                ExecutorService p = this.pool;
+                if (p != null && !p.isShutdown()) {
+                    p.execute(() -> handleTransparentClient(client));
+                } else {
+                    closeQuietly(client);
+                }
+            } catch (Throwable ignored) {
+                if (!running.get()) break;
+            }
+        }
+    }
+
+    private void handleTransparentClient(Socket client) {
+        activeConnections.incrementAndGet();
+        TunMeta meta = tunMetaByLocalPort.remove(client.getPort());
+        if (meta == null) {
+            closeQuietly(client);
+            activeConnections.decrementAndGet();
+            return;
+        }
+        if (meta.clientUid >= 0) {
+            CURRENT_CLIENT_APP.set(resolveUidIdentity(meta.clientUid));
+        } else {
+            CURRENT_CLIENT_APP.set(AppIdentity.UNKNOWN);
+        }
+        try {
+            client.setSoTimeout(SOCKET_TIMEOUT_MS);
+            long startMs = System.currentTimeMillis();
+            String resolvedHost = !meta.sniHost.isEmpty() ? meta.sniHost : lookupDnsHost(meta.dstIp);
+            String displayHost = !resolvedHost.isEmpty() ? resolvedHost : meta.dstIp;
+            String connectHost = !meta.dstIp.isEmpty() ? meta.dstIp : displayHost;
+
+            if (isSelfLoopTarget(connectHost, meta.dstPort) || isSelfLoopTarget(displayHost, meta.dstPort)) {
+                return;
+            }
+
+            if (meta.protocol == MitmTunBridge.PROTO_TLS) {
+                if (!decryptHttps || isHostBypassed(displayHost)) {
+                    handleRawTunnel(client, displayHost, connectHost, meta.dstPort, startMs);
+                } else {
+                    handleTlsMitm(client, displayHost, connectHost, meta.dstPort, startMs);
+                }
+            } else if (meta.protocol == MitmTunBridge.PROTO_HTTP) {
+                InputStream rawIn = client.getInputStream();
+                OutputStream clientOut = client.getOutputStream();
+                HeaderBlock first = readHeaderBlock(rawIn);
+                if (first == null || first.startLine.isEmpty()) return;
+                String[] parts = first.startLine.split(" ");
+                if (parts.length < 2) return;
+                String method = parts[0].trim().toUpperCase(Locale.US);
+                String target = parts[1].trim();
+                String httpVer = parts.length >= 3 ? parts[2].trim() : "HTTP/1.1";
+                handlePlainHttp(new BufferedInputStream(rawIn, 16384), clientOut, method, target, httpVer, first, displayHost, connectHost, meta.dstPort);
+            } else {
+                handleRawTunnel(client, displayHost, connectHost, meta.dstPort, startMs);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            CURRENT_CLIENT_APP.remove();
+            closeQuietly(client);
+            activeConnections.decrementAndGet();
+        }
+    }
+
+>>>>>>> 40849d8 (okk.  job)
     private void handleClient(Socket client) {
         activeConnections.incrementAndGet();
         CURRENT_CLIENT_APP.set(resolveClientApp(client));
@@ -366,7 +647,11 @@ public final class MitmProxyEngine {
             if ("CONNECT".equals(method)) {
                 handleConnect(client, clientOut, target);
             } else {
+<<<<<<< HEAD
                 handlePlainHttp(new BufferedInputStream(rawIn, 16384), clientOut, method, target, httpVer, first);
+=======
+                handlePlainHttp(new BufferedInputStream(rawIn, 16384), clientOut, method, target, httpVer, first, "", "", 80);
+>>>>>>> 40849d8 (okk.  job)
             }
         } catch (Throwable ignored) {
             // Normal client disconnect or timeout
@@ -512,10 +797,20 @@ public final class MitmProxyEngine {
         }
 
         if (!decryptHttps || isHostBypassed(host)) {
+<<<<<<< HEAD
             handleRawTunnel(client, host, port, startMs);
             return;
         }
 
+=======
+            handleRawTunnel(client, host, host, port, startMs);
+            return;
+        }
+        handleTlsMitm(client, host, host, port, startMs);
+    }
+
+    private void handleTlsMitm(Socket client, String host, String connectHost, int port, long startMs) {
+>>>>>>> 40849d8 (okk.  job)
         SSLSocket mitmClient = null;
         SSLSocket upstreamSsl = null;
         boolean handshakeDone = false;
@@ -535,7 +830,13 @@ public final class MitmProxyEngine {
             mitmClient.startHandshake();
 
             Socket rawUpstream = new Socket(Proxy.NO_PROXY);
+<<<<<<< HEAD
             rawUpstream.connect(new InetSocketAddress(host, port), 15_000);
+=======
+            protectSocket(rawUpstream);
+            String dialHost = (connectHost != null && !connectHost.isEmpty()) ? connectHost : host;
+            rawUpstream.connect(new InetSocketAddress(dialHost, port), 15_000);
+>>>>>>> 40849d8 (okk.  job)
             rawUpstream.setSoTimeout(SOCKET_TIMEOUT_MS);
             SSLSocketFactory upstreamFactory = (SSLSocketFactory) SSLSocketFactory.getDefault();
             upstreamSsl = (SSLSocket) upstreamFactory.createSocket(rawUpstream, host, port, true);
@@ -687,6 +988,7 @@ public final class MitmProxyEngine {
         }
     }
 
+<<<<<<< HEAD
     private void handleRawTunnel(Socket client, String host, int port, long startMs) {
         Socket upstream = null;
         try {
@@ -694,6 +996,42 @@ public final class MitmProxyEngine {
             upstream.connect(new InetSocketAddress(host, port), 15_000);
             upstream.setSoTimeout(SOCKET_TIMEOUT_MS);
 
+=======
+    private void handleRawTunnel(Socket client, String host, String connectHost, int port, long startMs) {
+        Socket upstream = null;
+        long tunnelFlowId = -1L;
+        try {
+            upstream = new Socket(Proxy.NO_PROXY);
+            protectSocket(upstream);
+            String dialHost = (connectHost != null && !connectHost.isEmpty()) ? connectHost : host;
+            upstream.connect(new InetSocketAddress(dialHost, port), 15_000);
+            upstream.setSoTimeout(SOCKET_TIMEOUT_MS);
+
+            tunnelFlowId = flowIdSeq.getAndIncrement();
+            addFlow(new HttpFlow(
+                    tunnelFlowId,
+                    startMs,
+                    "tunnel",
+                    "CONNECT",
+                    host,
+                    port,
+                    "/",
+                    buildUrl("https", host, port, "/"),
+                    200,
+                    "Tunnel (Live)",
+                    "application/octet-stream",
+                    Math.max(1L, System.currentTimeMillis() - startMs),
+                    0L,
+                    0L,
+                    false,
+                    "",
+                    Collections.emptyMap(),
+                    Collections.emptyMap(),
+                    "[Active encrypted/raw tunnel — live connection]",
+                    "[Streaming data through tunnel...]"
+            ));
+
+>>>>>>> 40849d8 (okk.  job)
             Socket finalUpstream = upstream;
             AtomicLong upBytes = new AtomicLong(0);
             AtomicLong downBytes = new AtomicLong(0);
@@ -707,8 +1045,13 @@ public final class MitmProxyEngine {
             } catch (InterruptedException ignored) {
             }
 
+<<<<<<< HEAD
             addFlow(new HttpFlow(
                     flowIdSeq.getAndIncrement(),
+=======
+            updateFlowById(tunnelFlowId, new HttpFlow(
+                    tunnelFlowId,
+>>>>>>> 40849d8 (okk.  job)
                     startMs,
                     "tunnel",
                     "CONNECT",
@@ -763,11 +1106,22 @@ public final class MitmProxyEngine {
             String method,
             String target,
             String version,
+<<<<<<< HEAD
             HeaderBlock reqHead
     ) {
         long reqStart = System.currentTimeMillis();
         String host = "";
         int port = 80;
+=======
+            HeaderBlock reqHead,
+            String fallbackDisplayHost,
+            String fallbackConnectHost,
+            int fallbackPort
+    ) {
+        long reqStart = System.currentTimeMillis();
+        String host = "";
+        int port = fallbackPort > 0 ? fallbackPort : 80;
+>>>>>>> 40849d8 (okk.  job)
         String path = target;
 
         try {
@@ -799,6 +1153,12 @@ public final class MitmProxyEngine {
         } catch (Throwable ignored) {
         }
 
+<<<<<<< HEAD
+=======
+        if (host.isEmpty() && fallbackDisplayHost != null && !fallbackDisplayHost.isEmpty()) {
+            host = fallbackDisplayHost;
+        }
+>>>>>>> 40849d8 (okk.  job)
         if (host.isEmpty()) return;
         if (isSelfLoopTarget(host, port)) {
             try {
@@ -813,7 +1173,13 @@ public final class MitmProxyEngine {
         try {
             BodyData reqBody = readBody(clientIn, reqHead.headers, false);
             upstream = new Socket(Proxy.NO_PROXY);
+<<<<<<< HEAD
             upstream.connect(new InetSocketAddress(host, port), 15_000);
+=======
+            protectSocket(upstream);
+            String dialHost = (fallbackConnectHost != null && !fallbackConnectHost.isEmpty()) ? fallbackConnectHost : host;
+            upstream.connect(new InetSocketAddress(dialHost, port), 15_000);
+>>>>>>> 40849d8 (okk.  job)
             upstream.setSoTimeout(SOCKET_TIMEOUT_MS);
 
             OutputStream upOut = upstream.getOutputStream();
