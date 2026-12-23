@@ -196,19 +196,22 @@ jobs:
       - name: List generated ABI APKs
         run: ls -lh app/build/outputs/apk/release/*.apk
 
-      - name: Upload Universal APK to Devs Storage
-        run: |
-          APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*universal*.apk' | head -n 1)
-          if [ -z "$APK" ]; then
-            echo "Universal APK not found!"
-            exit 1
-          fi
-          echo "Uploading: $APK"
-          curl --fail-with-body --silent --show-error \
-            -H "x-api-key: 1002043335555105:7LPayBjWfch2QB9SZ05RpTgKhZm6-iYY" \
-            -H "X-File-Name: $(basename "$APK")" \
-            -H "Content-Type: application/vnd.android.package-archive" \
-            -H "X-Share: false" \
-            --data-binary "@$APK" \
-            https://storage.devs.li/set
-          echo ""
+      - name: Upload Universal APK to GitHub Artifacts
+  run: |
+    APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*universal*.apk' | head -n 1)
+    if [ -z "$APK" ]; then
+      echo "Universal APK not found!"
+      exit 1
+    fi
+    echo "APK path: $APK"
+    echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+  id: find_apk
+
+- name: Upload artifact
+  uses: actions/upload-artifact@v4
+  with:
+    name: universal-apk
+    path: ${{ steps.find_apk.outputs.apk_path }}
+    if-no-files-found: error
+
+
