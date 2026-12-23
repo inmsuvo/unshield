@@ -17,16 +17,10 @@ import unshield.suvo.app.R;
 import unshield.suvo.app.ui.MainActivity;
 
 /**
-<<<<<<< HEAD
- * Lightweight local VPN proxy service for Fortify MITM Debugging Proxy.
- * On Android 10+ (API 29+), attaches ProxyInfo(127.0.0.1:port) to the VPN interface
- * while excluding Fortify itself (no proxy loop) and without hijacking raw non-HTTP routes.
-=======
  * Local VPN proxy & Deep TUN transparent capture service for Unshield MITM Debugging Proxy.
  * In Deep TUN Capture mode (default), routes IPv4/IPv6 traffic through MitmTunBridge so apps
  * that ignore Android's advisory HTTP ProxyInfo (Flutter, Cronet/QUIC, Proxy.NO_PROXY, native
  * sockets) are captured transparently alongside proxy-aware apps.
->>>>>>> 40849d8 (okk.  job)
  */
 public class MitmVpnService extends VpnService {
 
@@ -39,29 +33,20 @@ public class MitmVpnService extends VpnService {
 
     private static final AtomicBoolean sRunning = new AtomicBoolean(false);
     private static volatile int sActivePort = 8888;
-<<<<<<< HEAD
-    private static volatile String sLastError = "";
-
-    private ParcelFileDescriptor tunInterface;
-=======
     private static volatile boolean sDeepTunActive = false;
     private static volatile String sLastError = "";
 
     private ParcelFileDescriptor tunInterface;
     private MitmTunBridge tunBridge;
->>>>>>> 40849d8 (okk.  job)
 
     public static boolean isVpnActive() {
         return sRunning.get();
     }
 
-<<<<<<< HEAD
-=======
     public static boolean isDeepTunActive() {
         return sRunning.get() && sDeepTunActive;
     }
 
->>>>>>> 40849d8 (okk.  job)
     public static int getActivePort() {
         return sActivePort;
     }
@@ -102,20 +87,12 @@ public class MitmVpnService extends VpnService {
         if (port < 1024 || port > 65535) port = 8888;
 
         try {
-<<<<<<< HEAD
-            // Ensure local loopback proxy is running before establishing VPN proxy
-=======
->>>>>>> 40849d8 (okk.  job)
             MitmProxyEngine engine = MitmProxyEngine.getInstance(this);
             if (!engine.isRunning()) {
                 String err = engine.start(port, engine.isDecryptHttps());
                 if (err != null) throw new IllegalStateException(err);
             }
-<<<<<<< HEAD
-            establishVpn(port);
-=======
             establishVpn(engine, port);
->>>>>>> 40849d8 (okk.  job)
         } catch (Throwable t) {
             sLastError = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
             teardown();
@@ -124,22 +101,6 @@ public class MitmVpnService extends VpnService {
         return START_STICKY;
     }
 
-<<<<<<< HEAD
-    private void establishVpn(int port) throws Exception {
-        teardownInterfaceOnly();
-
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            throw new IllegalStateException("Local VPN HTTP Proxy requires Android 10+ (API 29+). Use Wi-Fi Proxy 127.0.0.1:" + port + " on older Android.");
-        }
-
-        startForeground(NOTIF_ID, buildNotification(port));
-
-        Builder builder = new Builder()
-                .setSession("Fortify Local Proxy (127.0.0.1:" + port + ")")
-                .addAddress("10.215.173.1", 32)
-                .setMtu(1500)
-                .setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
-=======
     private void establishVpn(MitmProxyEngine engine, int port) throws Exception {
         teardownInterfaceOnly();
 
@@ -173,27 +134,16 @@ public class MitmVpnService extends VpnService {
             builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port));
             builder.setMetered(false);
         }
->>>>>>> 40849d8 (okk.  job)
 
         try {
             builder.addDisallowedApplication(getPackageName());
         } catch (Throwable ignored) {}
 
-<<<<<<< HEAD
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false);
-        }
-
-=======
->>>>>>> 40849d8 (okk.  job)
         ParcelFileDescriptor pfd = builder.establish();
         if (pfd == null) {
             throw new IllegalStateException("VPN permission denied or revoked by system");
         }
         tunInterface = pfd;
-<<<<<<< HEAD
-        sActivePort = port;
-=======
         engine.setSocketProtector(this::protect);
 
         if (deepTun) {
@@ -204,24 +154,15 @@ public class MitmVpnService extends VpnService {
 
         sActivePort = port;
         sDeepTunActive = deepTun;
->>>>>>> 40849d8 (okk.  job)
         sLastError = "";
         sRunning.set(true);
     }
 
-<<<<<<< HEAD
-    private Notification buildNotification(int port) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Fortify Local MITM Proxy",
-=======
     private Notification buildNotification(int port, boolean deepTun) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID,
                     "Unshield Local MITM Proxy",
->>>>>>> 40849d8 (okk.  job)
                     NotificationManager.IMPORTANCE_LOW
             );
             NotificationManager nm = getSystemService(NotificationManager.class);
@@ -245,17 +186,12 @@ public class MitmVpnService extends VpnService {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
 
-<<<<<<< HEAD
-        return nb.setContentTitle("Fortify Local Proxy Active")
-                .setContentText("Routing HTTP/HTTPS via 127.0.0.1:" + port)
-=======
         String subtitle = deepTun
                 ? ("Deep TUN + Proxy active on 127.0.0.1:" + port)
                 : ("Routing HTTP/HTTPS via 127.0.0.1:" + port);
 
         return nb.setContentTitle("Unshield MITM Proxy Active")
                 .setContentText(subtitle)
->>>>>>> 40849d8 (okk.  job)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
                 .setContentIntent(openPi)
@@ -264,8 +200,6 @@ public class MitmVpnService extends VpnService {
     }
 
     private void teardownInterfaceOnly() {
-<<<<<<< HEAD
-=======
         MitmTunBridge bridge = this.tunBridge;
         this.tunBridge = null;
         if (bridge != null) {
@@ -276,17 +210,13 @@ public class MitmVpnService extends VpnService {
         try {
             MitmProxyEngine.getInstance(this).setSocketProtector(null);
         } catch (Throwable ignored) {}
->>>>>>> 40849d8 (okk.  job)
         if (tunInterface != null) {
             try {
                 tunInterface.close();
             } catch (Throwable ignored) {}
             tunInterface = null;
         }
-<<<<<<< HEAD
-=======
         sDeepTunActive = false;
->>>>>>> 40849d8 (okk.  job)
     }
 
     private void teardown() {

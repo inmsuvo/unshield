@@ -2,10 +2,7 @@ package unshield.suvo.app;
 
 import unshield.suvo.app.mitm.MitmCertAuthority;
 import unshield.suvo.app.mitm.MitmProxyEngine;
-<<<<<<< HEAD
-=======
 import unshield.suvo.app.mitm.MitmTunBridge;
->>>>>>> 40849d8 (okk.  job)
 
 import org.junit.Test;
 
@@ -53,8 +50,6 @@ public class UnshieldCoreUnitTest {
         assertTrue(curl.contains("o'\\''reilly"));
         assertTrue(curl.contains("--data-raw '{\"ok\":true}'"));
     }
-<<<<<<< HEAD
-=======
 
     @Test
     public void mitmTunBridgeDetectsProtocolsAndParsesTlsSni() {
@@ -111,5 +106,4 @@ public class UnshieldCoreUnitTest {
         assertEquals(0, MitmTunBridge.computeChecksum(pkt, 0, 20));
         assertEquals(0, MitmTunBridge.computeIpv4TransportChecksum(srcIp, dstIp, 6, pkt, 20, pkt.length - 20));
     }
->>>>>>> 40849d8 (okk.  job)
 }

@@ -238,8 +238,6 @@ public final class PvmEngine {
 						PvmLogBus.logApp(app, packageName, PvmLogBus.LVL_EXEC, "PROC",
 						"Process started: " + processName + " (pid=" + android.os.Process.myPid() + ")");
 					} catch (Throwable ignored) {}
-<<<<<<< HEAD
-=======
 					try {
 						int mitmPort = unshield.suvo.app.mitm.MitmProxyEngine.readActiveProxyPort(app);
 						if (mitmPort > 0) {
@@ -258,7 +256,6 @@ public final class PvmEngine {
 							System.clearProperty("https.proxyPort");
 						}
 					} catch (Throwable ignored) {}
->>>>>>> 40849d8 (okk.  job)
 					if (context != null) {
 						try {
 							ClassLoader cl = context.getClassLoader();

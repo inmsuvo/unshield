@@ -64,11 +64,8 @@ fun MitmWorkspaceScreen() {
     var portText by remember { mutableStateOf(engine.port.toString()) }
     var decryptHttps by remember { mutableStateOf(engine.isDecryptHttps) }
     var autoBypass by remember { mutableStateOf(engine.isAutoBypassPinned) }
-<<<<<<< HEAD
-=======
     var deepTunCapture by remember { mutableStateOf(engine.isDeepTunCapture) }
     var blockQuic by remember { mutableStateOf(engine.isBlockQuic) }
->>>>>>> 40849d8 (okk.  job)
     var bypassedCount by remember { mutableIntStateOf(engine.bypassedHostCount) }
 
     val vpnPermLauncher = rememberLauncherForActivityResult(
@@ -114,11 +111,8 @@ fun MitmWorkspaceScreen() {
                 lastError = engine.lastError
                 decryptHttps = engine.isDecryptHttps
                 autoBypass = engine.isAutoBypassPinned
-<<<<<<< HEAD
-=======
                 deepTunCapture = engine.isDeepTunCapture
                 blockQuic = engine.isBlockQuic
->>>>>>> 40849d8 (okk.  job)
                 bypassedCount = engine.bypassedHostCount
                 flows = engine.flowsSnapshot
             }
@@ -330,22 +324,13 @@ fun MitmWorkspaceScreen() {
                     )
                 } else {
                     FortifySecondaryBtn(
-<<<<<<< HEAD
-                        label = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Connect Device via Local VPN Proxy" else "Local VPN Proxy (Android 10+)",
-=======
                         label = if (deepTunCapture) "Connect Device via Deep MITM VPN" else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Connect Device via Local VPN Proxy" else "Local VPN Proxy (Enable Deep TUN)",
->>>>>>> 40849d8 (okk.  job)
                         icon = Icons.Filled.VpnLock,
                         height = 42.dp,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-<<<<<<< HEAD
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                                Toast.makeText(ctx, "Local VPN HTTP Proxy needs Android 10+. Use Wi-Fi Proxy 127.0.0.1:$portText.", Toast.LENGTH_LONG).show()
-=======
                             if (!deepTunCapture && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                                 Toast.makeText(ctx, "Proxy-only VPN needs Android 10+. Enable Deep TUN Capture or set Wi-Fi Proxy 127.0.0.1:$portText.", Toast.LENGTH_LONG).show()
->>>>>>> 40849d8 (okk.  job)
                                 return@FortifySecondaryBtn
                             }
                             val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: MitmProxyEngine.DEFAULT_PORT
@@ -365,8 +350,6 @@ fun MitmWorkspaceScreen() {
 
                 Spacer(Modifier.height(10.dp))
 
-<<<<<<< HEAD
-=======
                 // Deep TUN Transparent Capture toggle (captures Flutter, Cronet, NO_PROXY & native apps)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -467,7 +450,6 @@ fun MitmWorkspaceScreen() {
 
                 Spacer(Modifier.height(10.dp))
 
->>>>>>> 40849d8 (okk.  job)
                 // Smart Auto-Bypass Pinned / Non-TLS Hosts toggle
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
