@@ -106,4 +106,23 @@ public class UnshieldCoreUnitTest {
         assertEquals(0, MitmTunBridge.computeChecksum(pkt, 0, 20));
         assertEquals(0, MitmTunBridge.computeIpv4TransportChecksum(srcIp, dstIp, 6, pkt, 20, pkt.length - 20));
     }
+
+    @Test
+    public void mitmEditedResponseHeadersRecalculateContentLength() {
+        Map<String, String> parsed = MitmProxyEngine.parseHeadersText(
+                "Content-Type: application/json\nTransfer-Encoding: chunked\nContent-Encoding: gzip\nX-Custom: ok"
+        );
+        assertEquals("application/json", parsed.get("Content-Type"));
+        assertEquals("ok", parsed.get("X-Custom"));
+
+        byte[] headerBytes = MitmProxyEngine.buildEditedResponseHeaderBytes(
+                "HTTP/1.1", 200, "OK", parsed, 24, false, false
+        );
+        String headerText = new String(headerBytes, java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertTrue(headerText.startsWith("HTTP/1.1 200 OK\r\n"));
+        assertTrue(headerText.contains("Content-Length: 24\r\n"));
+        assertFalse(headerText.toLowerCase(java.util.Locale.US).contains("transfer-encoding"));
+        assertFalse(headerText.toLowerCase(java.util.Locale.US).contains("content-encoding"));
+        assertTrue(headerText.endsWith("\r\n\r\n"));
+    }
 }

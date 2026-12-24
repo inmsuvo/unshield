@@ -47,6 +47,7 @@ import java.util.Locale
 
 private enum class MitmFilter(val label: String) {
     ALL("ALL"),
+    HELD("HELD"),
     HTTPS("HTTPS"),
     HTTP("HTTP"),
     JSON("JSON"),
@@ -66,6 +67,9 @@ fun MitmWorkspaceScreen() {
     var autoBypass by remember { mutableStateOf(engine.isAutoBypassPinned) }
     var deepTunCapture by remember { mutableStateOf(engine.isDeepTunCapture) }
     var blockQuic by remember { mutableStateOf(engine.isBlockQuic) }
+    var holdResponses by remember { mutableStateOf(engine.isHoldResponses) }
+    var heldResponses by remember { mutableStateOf(engine.heldResponsesSnapshot) }
+    var editingHeld by remember { mutableStateOf<MitmProxyEngine.HeldResponse?>(null) }
     var bypassedCount by remember { mutableIntStateOf(engine.bypassedHostCount) }
 
     val vpnPermLauncher = rememberLauncherForActivityResult(
@@ -102,7 +106,9 @@ fun MitmWorkspaceScreen() {
             val runningNow = engine.isRunning()
             val vpnNow = MitmVpnService.isVpnActive()
             val connsNow = engine.activeConnectionCount
-            if (rev != lastRev || runningNow != isRunning || vpnNow != vpnActive || connsNow != activeConns) {
+            val heldCountNow = engine.heldResponseCount
+            val holdModeNow = engine.isHoldResponses
+            if (rev != lastRev || runningNow != isRunning || vpnNow != vpnActive || connsNow != activeConns || heldCountNow != heldResponses.size || holdModeNow != holdResponses) {
                 lastRev = rev
                 isRunning = runningNow
                 vpnActive = vpnNow
@@ -113,10 +119,12 @@ fun MitmWorkspaceScreen() {
                 autoBypass = engine.isAutoBypassPinned
                 deepTunCapture = engine.isDeepTunCapture
                 blockQuic = engine.isBlockQuic
+                holdResponses = holdModeNow
+                heldResponses = engine.heldResponsesSnapshot
                 bypassedCount = engine.bypassedHostCount
                 flows = engine.flowsSnapshot
             }
-            delay(500)
+            delay(if (holdModeNow || heldCountNow > 0) 250 else 500)
         }
     }
 
@@ -150,38 +158,12 @@ fun MitmWorkspaceScreen() {
         }
     }
 
-    val exportJsonLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            val snapshot = flows
-            scope.launch(Dispatchers.IO) {
-                val err = try {
-                    val json = MitmProxyEngine.exportFlowsAsJson(snapshot)
-                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(StandardCharsets.UTF_8))
-                        out.flush()
-                    } ?: throw IllegalStateException("Cannot open output stream")
-                    null
-                } catch (t: Throwable) {
-                    t.message ?: "Export failed"
-                }
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        ctx,
-                        if (err == null) "Exported ${snapshot.size} flows to JSON" else "Export error: $err",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-    }
-
     val filteredFlows = remember(flows, searchQuery, activeFilter) {
         val q = searchQuery.trim().lowercase(Locale.US)
         flows.filter { f ->
             val matchFilter = when (activeFilter) {
                 MitmFilter.ALL -> true
+                MitmFilter.HELD -> f.held
                 MitmFilter.HTTPS -> f.scheme.equals("https", true) || f.scheme.equals("tunnel", true)
                 MitmFilter.HTTP -> f.scheme.equals("http", true)
                 MitmFilter.JSON -> f.contentType.lowercase(Locale.US).contains("json")
@@ -196,6 +178,39 @@ fun MitmWorkspaceScreen() {
                 f.method.lowercase(Locale.US).contains(q) ||
                 f.statusCode.toString().contains(q) ||
                 f.contentType.lowercase(Locale.US).contains(q)
+        }
+    }
+
+    var pendingExportFlows by remember { mutableStateOf<List<MitmProxyEngine.HttpFlow>>(emptyList()) }
+    val latestFilteredFlows by rememberUpdatedState(filteredFlows)
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val snapshot = if (pendingExportFlows.isNotEmpty()) pendingExportFlows else latestFilteredFlows
+            pendingExportFlows = emptyList()
+            scope.launch(Dispatchers.IO) {
+                val err = try {
+                    val json = MitmProxyEngine.exportFlowsAsJson(snapshot)
+                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(StandardCharsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Cannot open output stream")
+                    null
+                } catch (t: Throwable) {
+                    t.message ?: "Export failed"
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        ctx,
+                        if (err == null) "Exported ${snapshot.size} filtered flow(s) to JSON" else "Export error: $err",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        } else {
+            pendingExportFlows = emptyList()
         }
     }
 
@@ -555,6 +570,80 @@ fun MitmWorkspaceScreen() {
 
                 Spacer(Modifier.height(10.dp))
 
+                // Hold Request (Intercept & Edit Response before sending back to client)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(FortifyUi.rMd),
+                    color = if (holdResponses) FortifyUi.cWarningContainer.copy(alpha = 0.35f) else FortifyUi.cSurfaceAlt,
+                    border = if (holdResponses) BorderStroke(1.dp, FortifyUi.cWarning.copy(alpha = 0.55f)) else null
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !holdResponses
+                                val hadHeld = heldResponses.isNotEmpty()
+                                holdResponses = next
+                                engine.isHoldResponses = next
+                                if (!next) {
+                                    heldResponses = emptyList()
+                                    if (hadHeld) {
+                                        Toast.makeText(ctx, "Hold OFF — released pending responses", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Hold Request",
+                                    color = FortifyUi.cBone,
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                if (heldResponses.isNotEmpty()) {
+                                    Spacer(Modifier.width(8.dp))
+                                    FortifyBadge("${heldResponses.size} HELD", FortifyUi.cWarning)
+                                }
+                            }
+                            Text(
+                                text = if (holdResponses)
+                                    "Request goes to server; response pauses here so you can edit & Send"
+                                else
+                                    "Responses return to client automatically without pausing",
+                                color = FortifyUi.cTextDim,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = holdResponses,
+                            onCheckedChange = { next ->
+                                val hadHeld = heldResponses.isNotEmpty()
+                                holdResponses = next
+                                engine.isHoldResponses = next
+                                if (!next) {
+                                    heldResponses = emptyList()
+                                    if (hadHeld) {
+                                        Toast.makeText(ctx, "Hold OFF — released pending responses", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = FortifyUi.cOnAccent,
+                                checkedTrackColor = FortifyUi.cWarning,
+                                checkedBorderColor = Color.Transparent,
+                                uncheckedThumbColor = FortifyUi.cTextDim,
+                                uncheckedTrackColor = FortifyUi.cSurface,
+                                uncheckedBorderColor = FortifyUi.cBorderHi
+                            )
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
                 // Uniform 2x2 action grid
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -593,9 +682,10 @@ fun MitmWorkspaceScreen() {
                     MitmActionBtn(
                         label = "Export JSON",
                         icon = Icons.Filled.Download,
-                        enabled = flows.isNotEmpty(),
+                        enabled = filteredFlows.isNotEmpty(),
                         modifier = Modifier.weight(1f),
                         onClick = {
+                            pendingExportFlows = filteredFlows
                             exportJsonLauncher.launch("fortify_mitm_flows_${System.currentTimeMillis()}.json")
                         }
                     )
@@ -604,6 +694,52 @@ fun MitmWorkspaceScreen() {
                 if (lastError.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     FortifyStatusBanner(text = lastError, tone = FortifyBannerTone.ERROR)
+                }
+            }
+        }
+
+        // 1b. Held Responses Queue (active paused responses awaiting edit & Send)
+        if (heldResponses.isNotEmpty()) {
+            item(key = "mitm_held_queue") {
+                FortifySectionPanel(
+                    title = "Held Responses",
+                    tag = "${heldResponses.size} PAUSED"
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Response paused before client delivery",
+                            color = FortifyUi.cWarning,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FortifyGhostBtn(
+                            label = "Release All",
+                            color = FortifyUi.cWarning,
+                            onClick = {
+                                engine.releaseAllHeldResponses()
+                                heldResponses = emptyList()
+                                Toast.makeText(ctx, "Released all held responses", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        heldResponses.forEach { hr ->
+                            MitmHeldResponseCard(
+                                held = hr,
+                                onEditAndSend = { editingHeld = hr },
+                                onPassOriginal = {
+                                    engine.releaseHeldResponseOriginal(hr.id)
+                                    heldResponses = engine.heldResponsesSnapshot
+                                    Toast.makeText(ctx, "Sent original response", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -686,13 +822,54 @@ fun MitmWorkspaceScreen() {
             }
         } else {
             items(filteredFlows, key = { it.id }) { flow ->
-                MitmFlowCard(flow = flow, onClick = { selectedFlow = flow })
+                MitmFlowCard(
+                    flow = flow,
+                    onClick = {
+                        val heldMatch = if (flow.held) engine.getHeldResponseById(flow.id) else null
+                        if (heldMatch != null) {
+                            editingHeld = heldMatch
+                        } else {
+                            selectedFlow = flow
+                        }
+                    }
+                )
             }
         }
 
         item(key = "mitm_bottom_spacer") {
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    // Held Response Edit & Send Dialog
+    editingHeld?.let { held ->
+        MitmHeldResponseEditorDialog(
+            held = held,
+            onDismiss = { editingHeld = null },
+            onPassOriginal = {
+                engine.releaseHeldResponseOriginal(held.id)
+                heldResponses = engine.heldResponsesSnapshot
+                editingHeld = null
+                Toast.makeText(ctx, "Original response sent to client", Toast.LENGTH_SHORT).show()
+            },
+            onSendEdited = { statusCode, statusMsg, headersText, bodyText, bodyEdited ->
+                val ok = engine.sendHeldResponse(
+                    held.id,
+                    statusCode,
+                    statusMsg,
+                    headersText,
+                    bodyText,
+                    bodyEdited
+                )
+                heldResponses = engine.heldResponsesSnapshot
+                editingHeld = null
+                Toast.makeText(
+                    ctx,
+                    if (ok) "Response sent to client" else "Response was already released",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
     }
 
     // Flow Detail Inspector Dialog
@@ -863,8 +1040,15 @@ private fun MitmFlowCard(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(FortifyUi.rLg),
-        color = FortifyUi.cSurface,
-        border = BorderStroke(1.dp, FortifyUi.cBorder)
+        color = if (flow.held) FortifyUi.cWarningContainer.copy(alpha = 0.25f) else FortifyUi.cSurface,
+        border = BorderStroke(
+            1.dp,
+            when {
+                flow.held -> FortifyUi.cWarning.copy(alpha = 0.7f)
+                flow.modified -> FortifyUi.cAccent.copy(alpha = 0.55f)
+                else -> FortifyUi.cBorder
+            }
+        )
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
             Row(
@@ -877,6 +1061,13 @@ private fun MitmFlowCard(
                     if (flow.statusCode > 0) flow.statusCode.toString() else "ERR",
                     statusColor
                 )
+                if (flow.held) {
+                    Spacer(Modifier.width(6.dp))
+                    FortifyBadge("HELD", FortifyUi.cWarning)
+                } else if (flow.modified) {
+                    Spacer(Modifier.width(6.dp))
+                    FortifyBadge("EDITED", FortifyUi.cAccent)
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = flow.host,
@@ -1113,4 +1304,316 @@ private fun MitmFlowDetailDialog(
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+@Composable
+private fun MitmHeldResponseCard(
+    held: MitmProxyEngine.HeldResponse,
+    onEditAndSend: () -> Unit,
+    onPassOriginal: () -> Unit
+) {
+    Surface(
+        onClick = onEditAndSend,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(FortifyUi.rMd),
+        color = FortifyUi.cSurfaceAlt,
+        border = BorderStroke(1.dp, FortifyUi.cWarning.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FortifyBadge("HELD", FortifyUi.cWarning)
+                Spacer(Modifier.width(6.dp))
+                FortifyBadge(held.method, FortifyUi.cBlue)
+                Spacer(Modifier.width(6.dp))
+                FortifyBadge(held.originalStatusCode.toString(), FortifyUi.cGreen)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = held.host,
+                    color = FortifyUi.cBone,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (held.appName.isNotEmpty() || held.appPackage.isNotEmpty()) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = held.appName.ifEmpty { held.appPackage },
+                    color = FortifyUi.cAccent,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = held.path,
+                color = FortifyUi.cTextDim,
+                fontSize = 11.5.sp,
+                fontFamily = FortifyMonoFont,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FortifyGhostBtn(
+                    label = "Pass",
+                    color = FortifyUi.cTextDim,
+                    onClick = onPassOriginal
+                )
+                FortifyPrimaryBtn(
+                    label = "Edit & Send",
+                    icon = Icons.Filled.Edit,
+                    height = 34.dp,
+                    onClick = onEditAndSend
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MitmHeldResponseEditorDialog(
+    held: MitmProxyEngine.HeldResponse,
+    onDismiss: () -> Unit,
+    onPassOriginal: () -> Unit,
+    onSendEdited: (
+        statusCode: Int,
+        statusMessage: String,
+        headersText: String,
+        bodyText: String,
+        bodyEdited: Boolean
+    ) -> Unit
+) {
+    var tabIdx by remember(held.id) { mutableIntStateOf(0) } // 0 = Edit Response, 1 = Request
+    var statusCodeText by remember(held.id) { mutableStateOf(held.originalStatusCode.toString()) }
+    var statusMsgText by remember(held.id) { mutableStateOf(held.originalStatusMessage) }
+    val initialHeaders = remember(held.id) { MitmProxyEngine.formatHeadersText(held.originalResponseHeaders) }
+    var headersText by remember(held.id) { mutableStateOf(initialHeaders) }
+    var bodyText by remember(held.id) { mutableStateOf(held.editableResponseBody) }
+    var bodyEdited by remember(held.id) { mutableStateOf(false) }
+
+    val dlgSubtitle = if (held.appName.isNotEmpty() || held.appPackage.isNotEmpty()) {
+        "${held.appName.ifEmpty { held.appPackage }}
+${held.method} ${held.url}"
+    } else {
+        "${held.method} ${held.url}"
+    }
+
+    FortifyDialogFrame(
+        title = "Edit Held Response",
+        tag = "#${held.id}",
+        subtitle = dlgSubtitle,
+        scrollable = true,
+        maxContentHeight = 480.dp,
+        onDismiss = onDismiss,
+        actions = {
+            FortifyGhostBtn(label = "Pass Original", onClick = onPassOriginal)
+            FortifyPrimaryBtn(
+                label = "Send",
+                icon = Icons.Filled.Send,
+                height = 36.dp,
+                onClick = {
+                    val code = statusCodeText.trim().toIntOrNull()?.takeIf { it in 100..599 }
+                        ?: held.originalStatusCode
+                    onSendEdited(code, statusMsgText, headersText, bodyText, bodyEdited)
+                }
+            )
+        }
+    ) {
+        FortifyTabBar(
+            labels = listOf("EDIT RESPONSE", "REQUEST"),
+            selectedIndex = tabIdx,
+            onSelect = { tabIdx = it },
+            scrollable = false
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        if (tabIdx == 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FortifyTextField(
+                    value = statusCodeText,
+                    onValueChange = { input -> statusCodeText = input.filter { it.isDigit() }.take(3) },
+                    label = "Status",
+                    placeholder = "200",
+                    singleLine = true,
+                    monospace = true,
+                    modifier = Modifier.width(96.dp)
+                )
+                FortifyTextField(
+                    value = statusMsgText,
+                    onValueChange = { statusMsgText = it },
+                    label = "Reason",
+                    placeholder = "OK",
+                    singleLine = true,
+                    monospace = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "RESPONSE HEADERS",
+                    color = FortifyUi.cTextDim,
+                    fontSize = 10.sp,
+                    fontFamily = FortifyMonoFont,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(
+                    onClick = {
+                        statusCodeText = held.originalStatusCode.toString()
+                        statusMsgText = held.originalStatusMessage
+                        headersText = initialHeaders
+                        bodyText = held.editableResponseBody
+                        bodyEdited = false
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("Reset", color = FortifyUi.cAccent, fontSize = 11.sp)
+                }
+            }
+
+            OutlinedTextField(
+                value = headersText,
+                onValueChange = { headersText = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 84.dp, max = 140.dp),
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FortifyMonoFont,
+                    fontSize = 11.sp
+                ),
+                shape = RoundedCornerShape(FortifyUi.rMd),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = FortifyUi.cAccent,
+                    unfocusedBorderColor = FortifyUi.cBorder,
+                    focusedContainerColor = FortifyUi.cConsoleBg,
+                    unfocusedContainerColor = FortifyUi.cConsoleBg,
+                    focusedTextColor = FortifyUi.cBone,
+                    unfocusedTextColor = FortifyUi.cBone,
+                    cursorColor = FortifyUi.cAccent
+                )
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = "RESPONSE BODY (${MitmProxyEngine.formatBytes(held.originalResponseBytes)})",
+                color = FortifyUi.cTextDim,
+                fontSize = 10.sp,
+                fontFamily = FortifyMonoFont,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+
+            if (held.binaryBody) {
+                FortifyStatusBanner(
+                    text = "Binary or compressed payload — body editing is disabled, but you can edit status/headers or tap Send / Pass Original.",
+                    tone = FortifyBannerTone.WARNING
+                )
+            } else {
+                OutlinedTextField(
+                    value = bodyText,
+                    onValueChange = {
+                        bodyText = it
+                        bodyEdited = true
+                    },
+                    placeholder = {
+                        Text(
+                            "(empty response body)",
+                            color = FortifyUi.cTextMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FortifyMonoFont
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 240.dp),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FortifyMonoFont,
+                        fontSize = 11.sp
+                    ),
+                    shape = RoundedCornerShape(FortifyUi.rMd),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = FortifyUi.cAccent,
+                        unfocusedBorderColor = FortifyUi.cBorder,
+                        focusedContainerColor = FortifyUi.cConsoleBg,
+                        unfocusedContainerColor = FortifyUi.cConsoleBg,
+                        focusedTextColor = FortifyUi.cBone,
+                        unfocusedTextColor = FortifyUi.cBone,
+                        cursorColor = FortifyUi.cAccent
+                    )
+                )
+            }
+        } else {
+            Text(
+                text = "REQUEST HEADERS (${held.requestHeaders.size})",
+                color = FortifyUi.cTextDim,
+                fontSize = 10.sp,
+                fontFamily = FortifyMonoFont,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(FortifyUi.rMd),
+                color = FortifyUi.cConsoleBg
+            ) {
+                SelectionContainer {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (held.requestHeaders.isEmpty()) {
+                            Text("(no headers)", color = FortifyUi.cTextMuted, fontSize = 11.sp, fontFamily = FortifyMonoFont)
+                        } else {
+                            held.requestHeaders.forEach { (k, v) ->
+                                Text("$k: $v", color = FortifyUi.cBone, fontSize = 11.sp, fontFamily = FortifyMonoFont)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "REQUEST BODY",
+                color = FortifyUi.cTextDim,
+                fontSize = 10.sp,
+                fontFamily = FortifyMonoFont,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(FortifyUi.rMd),
+                color = FortifyUi.cConsoleBg
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = if (held.requestBody.isEmpty()) "(empty body)" else held.requestBody.take(8000),
+                        color = FortifyUi.cBone,
+                        fontSize = 11.sp,
+                        fontFamily = FortifyMonoFont,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        }
+    }
 }

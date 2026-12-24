@@ -35,8 +35,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -61,6 +63,7 @@ public final class MitmProxyEngine {
     private static final int MAX_BODY_CAPTURE = 262_144; // 256 KB preview cap per flow
     private static final long MAX_IN_MEMORY_BODY = 8L * 1024L * 1024L; // 8 MB safety cap against OOM
     private static final int SOCKET_TIMEOUT_MS = 25_000;
+    private static final long HELD_RESPONSE_TIMEOUT_MS = 5L * 60L * 1000L;
 
     private static volatile MitmProxyEngine instance;
 
@@ -74,6 +77,8 @@ public final class MitmProxyEngine {
 
     private final Object flowsLock = new Object();
     private final Deque<HttpFlow> flows = new ArrayDeque<>(MAX_FLOWS);
+    private final Object heldLock = new Object();
+    private final LinkedHashMap<Long, HeldResponse> heldResponses = new LinkedHashMap<>();
 
     public interface SocketProtector {
         boolean protect(Socket socket);
@@ -110,6 +115,7 @@ public final class MitmProxyEngine {
     private volatile boolean autoBypassPinned = true;
     private volatile boolean deepTunCapture = true;
     private volatile boolean blockQuic = true;
+    private volatile boolean holdResponses = false;
     private volatile SocketProtector socketProtector;
     private final java.util.Set<String> bypassedHosts = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     private final java.util.concurrent.ConcurrentHashMap<Integer, TunMeta> tunMetaByLocalPort = new java.util.concurrent.ConcurrentHashMap<>();
@@ -156,6 +162,8 @@ public final class MitmProxyEngine {
         public final Map<String, String> responseHeaders;
         public final String requestBody;
         public final String responseBody;
+        public final boolean held;
+        public final boolean modified;
 
         public HttpFlow(
                 long id, long timestampMs, String scheme, String method,
@@ -165,6 +173,23 @@ public final class MitmProxyEngine {
                 boolean decrypted, String error,
                 Map<String, String> requestHeaders, Map<String, String> responseHeaders,
                 String requestBody, String responseBody
+        ) {
+            this(id, timestampMs, scheme, method, host, port, path, url,
+                    statusCode, statusMessage, contentType, durationMs,
+                    requestBytes, responseBytes, decrypted, error,
+                    requestHeaders, responseHeaders, requestBody, responseBody,
+                    false, false);
+        }
+
+        public HttpFlow(
+                long id, long timestampMs, String scheme, String method,
+                String host, int port, String path, String url,
+                int statusCode, String statusMessage, String contentType,
+                long durationMs, long requestBytes, long responseBytes,
+                boolean decrypted, String error,
+                Map<String, String> requestHeaders, Map<String, String> responseHeaders,
+                String requestBody, String responseBody,
+                boolean held, boolean modified
         ) {
             this.id = id;
             AppIdentity owner = CURRENT_CLIENT_APP.get();
@@ -191,6 +216,84 @@ public final class MitmProxyEngine {
             this.responseHeaders = responseHeaders;
             this.requestBody = requestBody;
             this.responseBody = responseBody;
+            this.held = held;
+            this.modified = modified;
+        }
+    }
+
+    public static final class HeldResponse {
+        public final long id;
+        public final String appName;
+        public final String appPackage;
+        public final int appUid;
+        public final long timestampMs;
+        public final String scheme;
+        public final String method;
+        public final String host;
+        public final int port;
+        public final String path;
+        public final String url;
+        public final String httpVersion;
+        public final int originalStatusCode;
+        public final String originalStatusMessage;
+        public final Map<String, String> requestHeaders;
+        public final String requestBody;
+        public final Map<String, String> originalResponseHeaders;
+        public final String editableResponseBody;
+        public final boolean binaryBody;
+        public final long originalResponseBytes;
+
+        final byte[] originalHeadRawBytes;
+        final byte[] originalBodyWireBytes;
+        final CountDownLatch latch = new CountDownLatch(1);
+        volatile boolean resolved = false;
+        volatile boolean modified = false;
+        volatile int editedStatusCode;
+        volatile String editedStatusMessage;
+        volatile Map<String, String> editedResponseHeaders;
+        volatile String editedResponseBody;
+
+        HeldResponse(
+                long id, long timestampMs, String scheme, String method,
+                String host, int port, String path, String url,
+                String httpVersion, int statusCode, String statusMessage,
+                Map<String, String> requestHeaders, String requestBody,
+                Map<String, String> responseHeaders,
+                byte[] originalHeadRawBytes, byte[] originalBodyWireBytes,
+                String editableResponseBody, boolean binaryBody
+        ) {
+            this.id = id;
+            AppIdentity owner = CURRENT_CLIENT_APP.get();
+            if (owner == null) owner = AppIdentity.UNKNOWN;
+            this.appName = owner.name;
+            this.appPackage = owner.pkg;
+            this.appUid = owner.uid;
+            this.timestampMs = timestampMs;
+            this.scheme = scheme;
+            this.method = method;
+            this.host = host;
+            this.port = port;
+            this.path = path;
+            this.url = url;
+            this.httpVersion = (httpVersion == null || httpVersion.isEmpty()) ? "HTTP/1.1" : httpVersion;
+            this.originalStatusCode = statusCode;
+            this.originalStatusMessage = statusMessage != null ? statusMessage : "";
+            this.requestHeaders = requestHeaders != null
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(requestHeaders))
+                    : Collections.emptyMap();
+            this.requestBody = requestBody != null ? requestBody : "";
+            this.originalResponseHeaders = responseHeaders != null
+                    ? Collections.unmodifiableMap(new LinkedHashMap<>(responseHeaders))
+                    : Collections.emptyMap();
+            this.originalHeadRawBytes = originalHeadRawBytes != null ? originalHeadRawBytes : new byte[0];
+            this.originalBodyWireBytes = originalBodyWireBytes != null ? originalBodyWireBytes : new byte[0];
+            this.originalResponseBytes = this.originalHeadRawBytes.length + this.originalBodyWireBytes.length;
+            this.editableResponseBody = editableResponseBody != null ? editableResponseBody : "";
+            this.binaryBody = binaryBody;
+            this.editedStatusCode = this.originalStatusCode;
+            this.editedStatusMessage = this.originalStatusMessage;
+            this.editedResponseHeaders = new LinkedHashMap<>(this.originalResponseHeaders);
+            this.editedResponseBody = this.editableResponseBody;
         }
     }
 
@@ -255,6 +358,101 @@ public final class MitmProxyEngine {
 
     public void setBlockQuic(boolean enabled) {
         this.blockQuic = enabled;
+        revision.incrementAndGet();
+    }
+
+    public boolean isHoldResponses() {
+        return holdResponses;
+    }
+
+    public void setHoldResponses(boolean enabled) {
+        this.holdResponses = enabled;
+        if (!enabled) {
+            releaseAllHeldResponses();
+        }
+        revision.incrementAndGet();
+    }
+
+    public List<HeldResponse> getHeldResponsesSnapshot() {
+        synchronized (heldLock) {
+            List<HeldResponse> list = new ArrayList<>(heldResponses.values());
+            Collections.reverse(list);
+            return list;
+        }
+    }
+
+    public HeldResponse getHeldResponseById(long id) {
+        synchronized (heldLock) {
+            return heldResponses.get(id);
+        }
+    }
+
+    public int getHeldResponseCount() {
+        synchronized (heldLock) {
+            return heldResponses.size();
+        }
+    }
+
+    public boolean sendHeldResponse(
+            long id,
+            int statusCode,
+            String statusMessage,
+            String headersText,
+            String bodyText,
+            boolean bodyEdited
+    ) {
+        HeldResponse hr;
+        synchronized (heldLock) {
+            hr = heldResponses.remove(id);
+        }
+        if (hr == null) return false;
+
+        int safeCode = (statusCode >= 100 && statusCode <= 599) ? statusCode : hr.originalStatusCode;
+        String safeMsg = statusMessage != null ? statusMessage.trim() : hr.originalStatusMessage;
+        Map<String, String> parsedHeaders = parseHeadersText(headersText);
+        String safeBody = bodyText != null ? bodyText : "";
+
+        boolean changed = safeCode != hr.originalStatusCode
+                || !safeMsg.equals(hr.originalStatusMessage)
+                || !parsedHeaders.equals(hr.originalResponseHeaders)
+                || (!hr.binaryBody && (bodyEdited || !safeBody.equals(hr.editableResponseBody)));
+
+        hr.editedStatusCode = safeCode;
+        hr.editedStatusMessage = safeMsg;
+        hr.editedResponseHeaders = parsedHeaders;
+        hr.editedResponseBody = safeBody;
+        hr.modified = changed;
+        hr.resolved = true;
+        hr.latch.countDown();
+        revision.incrementAndGet();
+        return true;
+    }
+
+    public boolean releaseHeldResponseOriginal(long id) {
+        HeldResponse hr;
+        synchronized (heldLock) {
+            hr = heldResponses.remove(id);
+        }
+        if (hr == null) return false;
+        hr.modified = false;
+        hr.resolved = true;
+        hr.latch.countDown();
+        revision.incrementAndGet();
+        return true;
+    }
+
+    public void releaseAllHeldResponses() {
+        List<HeldResponse> pending;
+        synchronized (heldLock) {
+            if (heldResponses.isEmpty()) return;
+            pending = new ArrayList<>(heldResponses.values());
+            heldResponses.clear();
+        }
+        for (HeldResponse hr : pending) {
+            hr.modified = false;
+            hr.resolved = true;
+            hr.latch.countDown();
+        }
         revision.incrementAndGet();
     }
 
@@ -425,6 +623,7 @@ public final class MitmProxyEngine {
 
     public synchronized void stop() {
         running.set(false);
+        releaseAllHeldResponses();
         clearActiveProxyState();
         ServerSocket ss = this.serverSocket;
         this.serverSocket = null;
@@ -838,42 +1037,25 @@ public final class MitmProxyEngine {
                         ? BodyData.empty()
                         : readBody(upIn, respHead.headers, true);
 
-                // Forward exact response wire bytes to client
-                decOut.write(respHead.rawBytes);
-                if (respBody.wireBytes.length > 0) {
-                    decOut.write(respBody.wireBytes);
-                }
-                decOut.flush();
-
-                long elapsed = Math.max(1L, System.currentTimeMillis() - reqStart);
-                String fullUrl = buildUrl("https", host, port, path);
-                String respCt = getHeader(respHead.headers, "content-type");
-                String respCe = getHeader(respHead.headers, "content-encoding");
-                String reqCt = getHeader(reqHead.headers, "content-type");
-                String reqCe = getHeader(reqHead.headers, "content-encoding");
-
-                addFlow(new HttpFlow(
-                        flowIdSeq.getAndIncrement(),
-                        reqStart,
+                boolean delivered = deliverResponseAndRecord(
+                        decOut,
                         "https",
                         method,
                         host,
                         port,
                         path,
-                        fullUrl,
-                        statusCode,
-                        statusMsg,
-                        respCt,
-                        elapsed,
+                        reqStart,
                         reqWire.length,
-                        respHead.rawBytes.length + respBody.wireBytes.length,
-                        true,
-                        "",
-                        reqHead.headers,
-                        respHead.headers,
-                        formatBodyPreview(reqBody.decodedBytes, reqCt, reqCe),
-                        formatBodyPreview(respBody.decodedBytes, respCt, respCe)
-                ));
+                        reqHead,
+                        reqBody,
+                        respHead,
+                        respBody,
+                        statusCode,
+                        statusMsg
+                );
+                if (!delivered) {
+                    break;
+                }
 
                 if (statusCode == 101) {
                     Thread wsUp = new Thread(() -> pipeRawStreams(decIn, upOut), "Fortify-WS-Up");
@@ -1121,6 +1303,61 @@ public final class MitmProxyEngine {
                     ? BodyData.empty()
                     : readBody(upIn, respHead.headers, true);
 
+            deliverResponseAndRecord(
+                    clientOut,
+                    "http",
+                    method,
+                    host,
+                    port,
+                    path,
+                    reqStart,
+                    reqWire.length,
+                    reqHead,
+                    reqBody,
+                    respHead,
+                    respBody,
+                    statusCode,
+                    statusMsg
+            );
+        } catch (Throwable e) {
+            recordErrorFlow("http", method, host, port, path, reqStart, reqHead.headers, "",
+                    e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        } finally {
+            closeQuietly(upstream);
+        }
+    }
+
+    private boolean deliverResponseAndRecord(
+            OutputStream clientOut,
+            String scheme,
+            String method,
+            String host,
+            int port,
+            String path,
+            long reqStart,
+            long reqWireLen,
+            HeaderBlock reqHead,
+            BodyData reqBody,
+            HeaderBlock respHead,
+            BodyData respBody,
+            int statusCode,
+            String statusMsg
+    ) throws IOException {
+        String fullUrl = buildUrl(scheme, host, port, path);
+        String respCt = getHeader(respHead.headers, "content-type");
+        String respCe = getHeader(respHead.headers, "content-encoding");
+        String reqCt = getHeader(reqHead.headers, "content-type");
+        String reqCe = getHeader(reqHead.headers, "content-encoding");
+        String reqBodyPreview = formatBodyPreview(reqBody.decodedBytes, reqCt, reqCe);
+        String respBodyPreview = formatBodyPreview(respBody.decodedBytes, respCt, respCe);
+
+        long flowId = flowIdSeq.getAndIncrement();
+        boolean shouldHold = holdResponses
+                && running.get()
+                && statusCode != 101
+                && !(statusCode >= 100 && statusCode < 200);
+
+        if (!shouldHold) {
             clientOut.write(respHead.rawBytes);
             if (respBody.wireBytes.length > 0) {
                 clientOut.write(respBody.wireBytes);
@@ -1128,39 +1365,358 @@ public final class MitmProxyEngine {
             clientOut.flush();
 
             long elapsed = Math.max(1L, System.currentTimeMillis() - reqStart);
-            String respCt = getHeader(respHead.headers, "content-type");
-            String respCe = getHeader(respHead.headers, "content-encoding");
-            String reqCt = getHeader(reqHead.headers, "content-type");
-            String reqCe = getHeader(reqHead.headers, "content-encoding");
-
             addFlow(new HttpFlow(
-                    flowIdSeq.getAndIncrement(),
+                    flowId,
                     reqStart,
-                    "http",
+                    scheme,
                     method,
                     host,
                     port,
                     path,
-                    buildUrl("http", host, port, path),
+                    fullUrl,
                     statusCode,
                     statusMsg,
                     respCt,
                     elapsed,
-                    reqWire.length,
+                    reqWireLen,
                     respHead.rawBytes.length + respBody.wireBytes.length,
                     true,
                     "",
                     reqHead.headers,
                     respHead.headers,
-                    formatBodyPreview(reqBody.decodedBytes, reqCt, reqCe),
-                    formatBodyPreview(respBody.decodedBytes, respCt, respCe)
+                    reqBodyPreview,
+                    respBodyPreview,
+                    false,
+                    false
             ));
-        } catch (Throwable e) {
-            recordErrorFlow("http", method, host, port, path, reqStart, reqHead.headers, "",
-                    e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-        } finally {
-            closeQuietly(upstream);
+            return true;
         }
+
+        EditableBody editable = decodeBodyForEditing(respBody.decodedBytes, respCt, respCe);
+        String httpVer = parseHttpVersion(respHead.startLine);
+        HeldResponse hr = new HeldResponse(
+                flowId,
+                reqStart,
+                scheme,
+                method,
+                host,
+                port,
+                path,
+                fullUrl,
+                httpVer,
+                statusCode,
+                statusMsg,
+                reqHead.headers,
+                reqBodyPreview,
+                respHead.headers,
+                respHead.rawBytes,
+                respBody.wireBytes,
+                editable.text,
+                editable.binary
+        );
+
+        synchronized (heldLock) {
+            heldResponses.put(flowId, hr);
+        }
+
+        addFlow(new HttpFlow(
+                flowId,
+                reqStart,
+                scheme,
+                method,
+                host,
+                port,
+                path,
+                fullUrl,
+                statusCode,
+                statusMsg,
+                respCt,
+                Math.max(1L, System.currentTimeMillis() - reqStart),
+                reqWireLen,
+                respHead.rawBytes.length + respBody.wireBytes.length,
+                true,
+                "",
+                reqHead.headers,
+                respHead.headers,
+                reqBodyPreview,
+                respBodyPreview,
+                true,
+                false
+        ));
+
+        try {
+            hr.latch.await(HELD_RESPONSE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } finally {
+            synchronized (heldLock) {
+                heldResponses.remove(flowId);
+            }
+        }
+
+        int finalStatus = statusCode;
+        String finalStatusMsg = statusMsg;
+        Map<String, String> finalHeaders = respHead.headers;
+        String finalBodyPreview = respBodyPreview;
+        boolean wasModified = hr.modified;
+        byte[] outHeadBytes;
+        byte[] outBodyBytes;
+
+        if (wasModified) {
+            finalStatus = hr.editedStatusCode;
+            finalStatusMsg = hr.editedStatusMessage != null ? hr.editedStatusMessage : "";
+            Map<String, String> editedHeaders = hr.editedResponseHeaders != null
+                    ? new LinkedHashMap<>(hr.editedResponseHeaders)
+                    : new LinkedHashMap<>(respHead.headers);
+            boolean finalBodyless = "HEAD".equals(method)
+                    || finalStatus == 204
+                    || finalStatus == 304
+                    || (finalStatus >= 100 && finalStatus < 200);
+            if (hr.binaryBody) {
+                outBodyBytes = finalBodyless ? new byte[0] : hr.originalBodyWireBytes;
+                outHeadBytes = buildEditedResponseHeaderBytes(
+                        hr.httpVersion,
+                        finalStatus,
+                        finalStatusMsg,
+                        editedHeaders,
+                        outBodyBytes.length,
+                        finalBodyless,
+                        true
+                );
+                finalHeaders = editedHeaders;
+            } else {
+                String editedStr = hr.editedResponseBody != null ? hr.editedResponseBody : "";
+                outBodyBytes = finalBodyless ? new byte[0] : editedStr.getBytes(StandardCharsets.UTF_8);
+                Map<String, String> normalizedHeaders = normalizeEditedTextHeaders(
+                        editedHeaders, outBodyBytes.length, finalBodyless
+                );
+                outHeadBytes = buildEditedResponseHeaderBytes(
+                        hr.httpVersion,
+                        finalStatus,
+                        finalStatusMsg,
+                        normalizedHeaders,
+                        outBodyBytes.length,
+                        finalBodyless,
+                        true
+                );
+                finalHeaders = normalizedHeaders;
+                finalBodyPreview = editedStr;
+            }
+        } else {
+            outHeadBytes = respHead.rawBytes;
+            outBodyBytes = respBody.wireBytes;
+        }
+
+        String finalCt = getHeader(finalHeaders, "content-type");
+        try {
+            clientOut.write(outHeadBytes);
+            if (outBodyBytes.length > 0) {
+                clientOut.write(outBodyBytes);
+            }
+            clientOut.flush();
+
+            long elapsed = Math.max(1L, System.currentTimeMillis() - reqStart);
+            updateFlowById(flowId, new HttpFlow(
+                    flowId,
+                    reqStart,
+                    scheme,
+                    method,
+                    host,
+                    port,
+                    path,
+                    fullUrl,
+                    finalStatus,
+                    finalStatusMsg,
+                    finalCt,
+                    elapsed,
+                    reqWireLen,
+                    outHeadBytes.length + outBodyBytes.length,
+                    true,
+                    "",
+                    reqHead.headers,
+                    finalHeaders,
+                    reqBodyPreview,
+                    finalBodyPreview,
+                    false,
+                    wasModified
+            ));
+            return true;
+        } catch (IOException writeErr) {
+            long elapsed = Math.max(1L, System.currentTimeMillis() - reqStart);
+            String errMsg = writeErr.getMessage() != null ? writeErr.getMessage() : writeErr.getClass().getSimpleName();
+            updateFlowById(flowId, new HttpFlow(
+                    flowId,
+                    reqStart,
+                    scheme,
+                    method,
+                    host,
+                    port,
+                    path,
+                    fullUrl,
+                    finalStatus,
+                    finalStatusMsg,
+                    finalCt,
+                    elapsed,
+                    reqWireLen,
+                    0,
+                    true,
+                    "Client closed connection before held response was sent (" + errMsg + ")",
+                    reqHead.headers,
+                    finalHeaders,
+                    reqBodyPreview,
+                    finalBodyPreview,
+                    false,
+                    wasModified
+            ));
+            return false;
+        }
+    }
+
+    private static final class EditableBody {
+        final String text;
+        final boolean binary;
+
+        EditableBody(String text, boolean binary) {
+            this.text = text;
+            this.binary = binary;
+        }
+    }
+
+    private static EditableBody decodeBodyForEditing(byte[] raw, String contentType, String contentEncoding) {
+        if (raw == null || raw.length == 0) {
+            return new EditableBody("", false);
+        }
+        byte[] data = raw;
+        String ce = contentEncoding != null ? contentEncoding.toLowerCase(Locale.US) : "";
+        if (ce.contains("gzip")) {
+            try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(raw));
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = gis.read(buf)) > 0 && out.size() < MAX_BODY_CAPTURE) {
+                    out.write(buf, 0, Math.min(n, MAX_BODY_CAPTURE - out.size()));
+                }
+                data = out.toByteArray();
+            } catch (Throwable ignored) {
+                return new EditableBody("", true);
+            }
+        } else if (ce.contains("br") || ce.contains("deflate") || ce.contains("zstd")) {
+            return new EditableBody("", true);
+        }
+
+        String ct = contentType != null ? contentType.toLowerCase(Locale.US) : "";
+        boolean likelyBinary = ct.startsWith("image/") || ct.startsWith("video/") || ct.startsWith("audio/")
+                || ct.contains("octet-stream") || ct.contains("protobuf") || ct.contains("zip") || ct.contains("pdf");
+        if (likelyBinary) {
+            return new EditableBody("", true);
+        }
+
+        int len = Math.min(data.length, MAX_BODY_CAPTURE);
+        int nonPrintable = 0;
+        int checkLen = Math.min(len, 512);
+        for (int i = 0; i < checkLen; i++) {
+            int b = data[i] & 0xFF;
+            if (b == 0 || (b < 0x09) || (b > 0x0D && b < 0x20)) {
+                nonPrintable++;
+            }
+        }
+        if (checkLen > 0 && (nonPrintable * 100 / checkLen) > 20) {
+            return new EditableBody("", true);
+        }
+        return new EditableBody(new String(data, 0, len, StandardCharsets.UTF_8), false);
+    }
+
+    public static Map<String, String> normalizeEditedTextHeaders(
+            Map<String, String> headers, int bodyByteLength, boolean bodyless
+    ) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (headers != null) {
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                String k = e.getKey();
+                if (k == null || k.trim().isEmpty()) continue;
+                String kl = k.trim().toLowerCase(Locale.US);
+                if (kl.equals("transfer-encoding") || kl.equals("content-encoding") || kl.equals("content-length")) {
+                    continue;
+                }
+                out.put(k.trim(), e.getValue() != null ? e.getValue().trim() : "");
+            }
+        }
+        if (!bodyless) {
+            out.put("Content-Length", String.valueOf(Math.max(0, bodyByteLength)));
+        }
+        return out;
+    }
+
+    public static byte[] buildEditedResponseHeaderBytes(
+            String httpVersion,
+            int statusCode,
+            String statusMessage,
+            Map<String, String> headers,
+            int bodyByteLength,
+            boolean bodyless,
+            boolean keepRawEncodingHeaders
+    ) {
+        String ver = (httpVersion == null || httpVersion.trim().isEmpty()) ? "HTTP/1.1" : httpVersion.trim();
+        String msg = statusMessage != null ? statusMessage.trim() : "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(ver).append(' ').append(statusCode);
+        if (!msg.isEmpty()) {
+            sb.append(' ').append(msg);
+        }
+        sb.append("\r\n");
+
+        Map<String, String> toWrite = keepRawEncodingHeaders
+                ? (headers != null ? headers : Collections.emptyMap())
+                : normalizeEditedTextHeaders(headers, bodyByteLength, bodyless);
+
+        for (Map.Entry<String, String> e : toWrite.entrySet()) {
+            if (e.getKey() == null || e.getKey().trim().isEmpty()) continue;
+            sb.append(e.getKey().trim()).append(": ")
+                    .append(e.getValue() != null ? e.getValue().trim() : "")
+                    .append("\r\n");
+        }
+        sb.append("\r\n");
+        return sb.toString().getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    public static Map<String, String> parseHeadersText(String text) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (text == null || text.isEmpty()) return map;
+        String[] lines = text.split("\r?\n");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            int idx = line.indexOf(':');
+            if (idx > 0) {
+                String k = line.substring(0, idx).trim();
+                String v = line.substring(idx + 1).trim();
+                if (!k.isEmpty()) {
+                    map.put(k, v);
+                }
+            }
+        }
+        return map;
+    }
+
+    public static String formatHeadersText(Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            sb.append(e.getKey()).append(": ").append(e.getValue() != null ? e.getValue() : "").append("\n");
+        }
+        if (sb.length() > 0 && sb.charAt(sb.length() - 1) == '\n') {
+            sb.setLength(sb.length() - 1);
+        }
+        return sb.toString();
+    }
+
+    private static String parseHttpVersion(String startLine) {
+        if (startLine == null || startLine.isEmpty()) return "HTTP/1.1";
+        String[] p = startLine.trim().split(" ");
+        if (p.length >= 1 && p[0].toUpperCase(Locale.US).startsWith("HTTP/")) {
+            return p[0].trim();
+        }
+        return "HTTP/1.1";
     }
 
     private void recordErrorFlow(
@@ -1536,6 +2092,8 @@ public final class MitmProxyEngine {
                 o.put("requestBytes", f.requestBytes);
                 o.put("responseBytes", f.responseBytes);
                 o.put("decrypted", f.decrypted);
+                if (f.held) o.put("held", true);
+                if (f.modified) o.put("modified", true);
                 if (!f.error.isEmpty()) o.put("error", f.error);
                 o.put("requestHeaders", new JSONObject(f.requestHeaders));
                 o.put("responseHeaders", new JSONObject(f.responseHeaders));
