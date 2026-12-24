@@ -1402,8 +1402,7 @@ private fun MitmHeldResponseEditorDialog(
     var bodyEdited by remember(held.id) { mutableStateOf(false) }
 
     val dlgSubtitle = if (held.appName.isNotEmpty() || held.appPackage.isNotEmpty()) {
-        "${held.appName.ifEmpty { held.appPackage }}
-${held.method} ${held.url}"
+        "${held.appName.ifEmpty { held.appPackage }}\n${held.method} ${held.url}"
     } else {
         "${held.method} ${held.url}"
     }
