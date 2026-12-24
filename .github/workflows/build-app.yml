@@ -196,22 +196,20 @@ jobs:
       - name: List generated ABI APKs
         run: ls -lh app/build/outputs/apk/release/*.apk
 
+      - name: Find Universal APK
+        id: find_apk
+        run: |
+          APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*universal*.apk' | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "Universal APK not found!"
+            exit 1
+          fi
+          echo "APK path: $APK"
+          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+
       - name: Upload Universal APK to GitHub Artifacts
-  run: |
-    APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*universal*.apk' | head -n 1)
-    if [ -z "$APK" ]; then
-      echo "Universal APK not found!"
-      exit 1
-    fi
-    echo "APK path: $APK"
-    echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
-  id: find_apk
-
-- name: Upload artifact
-  uses: actions/upload-artifact@v4
-  with:
-    name: universal-apk
-    path: ${{ steps.find_apk.outputs.apk_path }}
-    if-no-files-found: error
-
-
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-apk
+          path: ${{ steps.find_apk.outputs.apk_path }}
+          if-no-files-found: error
