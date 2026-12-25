@@ -70,6 +70,10 @@ fun MitmWorkspaceScreen() {
     var holdResponses by remember { mutableStateOf(engine.isHoldResponses) }
     var heldResponses by remember { mutableStateOf(engine.heldResponsesSnapshot) }
     var editingHeld by remember { mutableStateOf<MitmProxyEngine.HeldResponse?>(null) }
+    var responseRules by remember { mutableStateOf(engine.responseRulesSnapshot) }
+    var showRuleEditor by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<MitmProxyEngine.ResponseRule?>(null) }
+    var draftRuleFromFlow by remember { mutableStateOf<MitmProxyEngine.HttpFlow?>(null) }
     var bypassedCount by remember { mutableIntStateOf(engine.bypassedHostCount) }
 
     val vpnPermLauncher = rememberLauncherForActivityResult(
@@ -121,6 +125,7 @@ fun MitmWorkspaceScreen() {
                 blockQuic = engine.isBlockQuic
                 holdResponses = holdModeNow
                 heldResponses = engine.heldResponsesSnapshot
+                responseRules = engine.responseRulesSnapshot
                 bypassedCount = engine.bypassedHostCount
                 flows = engine.flowsSnapshot
             }
@@ -698,6 +703,67 @@ fun MitmWorkspaceScreen() {
             }
         }
 
+        // 1a. Pre-set Response Rules / Scripts (auto-rewrite or mock matching URLs)
+        item(key = "mitm_response_rules") {
+            val activeRuleCount = responseRules.count { it.enabled }
+            FortifySectionPanel(
+                title = "Response Rules (Scripts)",
+                tag = if (responseRules.isEmpty()) "0 RULES" else "$activeRuleCount/${responseRules.size} ON"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (responseRules.isEmpty())
+                            "Pre-set status, headers & body for any URL"
+                        else
+                            "Matching URLs automatically get your pre-set response",
+                        color = FortifyUi.cTextDim,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FortifyPrimaryBtn(
+                        label = "New",
+                        icon = Icons.Filled.Add,
+                        height = 34.dp,
+                        onClick = {
+                            editingRule = null
+                            draftRuleFromFlow = null
+                            showRuleEditor = true
+                        }
+                    )
+                }
+
+                if (responseRules.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        responseRules.forEach { rule ->
+                            MitmResponseRuleCard(
+                                rule = rule,
+                                onToggle = { next ->
+                                    engine.setResponseRuleEnabled(rule.id, next)
+                                    responseRules = engine.responseRulesSnapshot
+                                },
+                                onEdit = {
+                                    editingRule = rule
+                                    draftRuleFromFlow = null
+                                    showRuleEditor = true
+                                },
+                                onDelete = {
+                                    engine.deleteResponseRule(rule.id)
+                                    responseRules = engine.responseRulesSnapshot
+                                    Toast.makeText(ctx, "Deleted rule", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 1b. Held Responses Queue (active paused responses awaiting edit & Send)
         if (heldResponses.isNotEmpty()) {
             item(key = "mitm_held_queue") {
@@ -841,6 +907,38 @@ fun MitmWorkspaceScreen() {
         }
     }
 
+    // Response Rule (Script) Create / Edit Dialog
+    if (showRuleEditor) {
+        MitmResponseRuleEditorDialog(
+            existing = editingRule,
+            seedFlow = draftRuleFromFlow,
+            onDismiss = {
+                showRuleEditor = false
+                editingRule = null
+                draftRuleFromFlow = null
+            },
+            onSave = { id, name, urlPattern, method, enabled, skipServer, statusCode, statusMsg, headersText, bodyText ->
+                engine.upsertResponseRule(
+                    id,
+                    name,
+                    urlPattern,
+                    method,
+                    enabled,
+                    skipServer,
+                    statusCode,
+                    statusMsg,
+                    headersText,
+                    bodyText
+                )
+                responseRules = engine.responseRulesSnapshot
+                showRuleEditor = false
+                editingRule = null
+                draftRuleFromFlow = null
+                Toast.makeText(ctx, "Response rule saved", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
     // Held Response Edit & Send Dialog
     editingHeld?.let { held ->
         MitmHeldResponseEditorDialog(
@@ -881,6 +979,12 @@ fun MitmWorkspaceScreen() {
                 val curl = MitmProxyEngine.buildCurlCommand(flow)
                 copyToClipboard(ctx, "cURL", curl)
                 Toast.makeText(ctx, "Copied cURL command", Toast.LENGTH_SHORT).show()
+            },
+            onCreateRule = {
+                editingRule = null
+                draftRuleFromFlow = flow
+                selectedFlow = null
+                showRuleEditor = true
             },
             onOpenInSora = { title, body, mode ->
                 SoraEditorActivity.launch(
@@ -1172,6 +1276,7 @@ private fun MitmFlowDetailDialog(
     flow: MitmProxyEngine.HttpFlow,
     onDismiss: () -> Unit,
     onCopyCurl: () -> Unit,
+    onCreateRule: () -> Unit,
     onOpenInSora: (title: String, body: String, mode: String) -> Unit
 ) {
     var tabIdx by remember { mutableIntStateOf(0) } // 0 = Request, 1 = Response
@@ -1200,7 +1305,8 @@ private fun MitmFlowDetailDialog(
         maxContentHeight = 460.dp,
         onDismiss = onDismiss,
         actions = {
-            FortifyGhostBtn(label = "Copy cURL", onClick = onCopyCurl)
+            FortifyGhostBtn(label = "+ Rule", color = FortifyUi.cAccent, onClick = onCreateRule)
+            FortifyGhostBtn(label = "cURL", onClick = onCopyCurl)
             FortifyGhostBtn(
                 label = "Open in Sora",
                 onClick = {
@@ -1614,5 +1720,369 @@ private fun MitmHeldResponseEditorDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MitmResponseRuleCard(
+    rule: MitmProxyEngine.ResponseRule,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        onClick = onEdit,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(FortifyUi.rMd),
+        color = if (rule.enabled) FortifyUi.cSurfaceAlt else FortifyUi.cSurface,
+        border = BorderStroke(
+            1.dp,
+            if (rule.enabled) FortifyUi.cAccent.copy(alpha = 0.45f) else FortifyUi.cBorder
+        )
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FortifyBadge(rule.method, FortifyUi.cBlue)
+                Spacer(Modifier.width(6.dp))
+                FortifyBadge(rule.statusCode.toString(), FortifyUi.cGreen)
+                if (rule.skipServer) {
+                    Spacer(Modifier.width(6.dp))
+                    FortifyBadge("MOCK", FortifyUi.cPurple)
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = rule.name,
+                    color = if (rule.enabled) FortifyUi.cBone else FortifyUi.cTextMuted,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = "Edit Rule",
+                        tint = FortifyUi.cTextDim,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "Delete Rule",
+                        tint = FortifyUi.cDanger,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Switch(
+                    checked = rule.enabled,
+                    onCheckedChange = onToggle
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = rule.urlPattern,
+                color = FortifyUi.cTextDim,
+                fontSize = 11.sp,
+                fontFamily = FortifyMonoFont,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MitmResponseRuleEditorDialog(
+    existing: MitmProxyEngine.ResponseRule?,
+    seedFlow: MitmProxyEngine.HttpFlow?,
+    onDismiss: () -> Unit,
+    onSave: (
+        id: String?,
+        name: String,
+        urlPattern: String,
+        method: String,
+        enabled: Boolean,
+        skipServer: Boolean,
+        statusCode: Int,
+        statusMessage: String,
+        headersText: String,
+        bodyText: String
+    ) -> Unit
+) {
+    val key = existing?.id ?: seedFlow?.id?.toString() ?: "new"
+    var nameText by remember(key) {
+        mutableStateOf(existing?.name ?: seedFlow?.let { "${it.host}${it.path}" } ?: "")
+    }
+    var urlText by remember(key) {
+        mutableStateOf(existing?.urlPattern ?: seedFlow?.url ?: "")
+    }
+    var method by remember(key) {
+        mutableStateOf(existing?.method ?: seedFlow?.method ?: "ANY")
+    }
+    var enabled by remember(key) { mutableStateOf(existing?.enabled ?: true) }
+    var skipServer by remember(key) { mutableStateOf(existing?.skipServer ?: false) }
+    var statusCodeText by remember(key) {
+        mutableStateOf((existing?.statusCode ?: seedFlow?.statusCode?.takeIf { it in 100..599 } ?: 200).toString())
+    }
+    var statusMsgText by remember(key) {
+        mutableStateOf(existing?.statusMessage ?: seedFlow?.statusMessage?.ifEmpty { "OK" } ?: "OK")
+    }
+    var headersText by remember(key) {
+        mutableStateOf(
+            existing?.responseHeaders
+                ?: seedFlow?.let { MitmProxyEngine.formatHeadersText(it.responseHeaders) }
+                ?: "Content-Type: application/json"
+        )
+    }
+    var bodyText by remember(key) {
+        mutableStateOf(
+            existing?.responseBody
+                ?: seedFlow?.responseBody?.takeIf { !it.startsWith("[Binary payload") }
+                ?: "{\n  \"ok\": true\n}"
+        )
+    }
+    var urlError by remember(key) { mutableStateOf<String?>(null) }
+
+    val methods = listOf("ANY", "GET", "POST", "PUT", "PATCH", "DELETE")
+
+    FortifyDialogFrame(
+        title = if (existing != null) "Edit Response Rule" else "New Response Rule",
+        tag = if (skipServer) "MOCK" else "REWRITE",
+        subtitle = "Auto-apply pre-set status, headers & body when URL matches",
+        scrollable = true,
+        maxContentHeight = 490.dp,
+        onDismiss = onDismiss,
+        actions = {
+            FortifyGhostBtn(label = "Cancel", onClick = onDismiss)
+            FortifyPrimaryBtn(
+                label = "Save Rule",
+                icon = Icons.Filled.Check,
+                height = 36.dp,
+                onClick = {
+                    val cleanUrl = urlText.trim()
+                    if (cleanUrl.isEmpty()) {
+                        urlError = "Enter a URL or pattern (e.g. https://t.my.domen/bcz)"
+                        return@FortifyPrimaryBtn
+                    }
+                    val code = statusCodeText.trim().toIntOrNull()?.takeIf { it in 100..599 } ?: 200
+                    onSave(
+                        existing?.id,
+                        nameText.trim().ifEmpty { cleanUrl },
+                        cleanUrl,
+                        method,
+                        enabled,
+                        skipServer,
+                        code,
+                        statusMsgText.trim().ifEmpty { "OK" },
+                        headersText,
+                        bodyText
+                    )
+                }
+            )
+        }
+    ) {
+        FortifyTextField(
+            value = urlText,
+            onValueChange = {
+                urlText = it
+                if (urlError != null) urlError = null
+            },
+            label = "URL / Pattern",
+            placeholder = "https://t.my.domen/bcz",
+            singleLine = true,
+            monospace = true,
+            isError = urlError != null
+        )
+        if (!urlError.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            FortifyStatusBanner(text = urlError!!, tone = FortifyBannerTone.ERROR)
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        FortifyTextField(
+            value = nameText,
+            onValueChange = { nameText = it },
+            label = "Rule Name (optional)",
+            placeholder = "My API Override",
+            singleLine = true,
+            monospace = false
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Text(
+            text = "METHOD",
+            color = FortifyUi.cTextDim,
+            fontSize = 10.sp,
+            fontFamily = FortifyMonoFont,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            methods.forEach { m ->
+                FortifySegmentChip(
+                    label = m,
+                    selected = method == m,
+                    onClick = { method = m }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FortifyTextField(
+                value = statusCodeText,
+                onValueChange = { input -> statusCodeText = input.filter { it.isDigit() }.take(3) },
+                label = "Status Code",
+                placeholder = "200",
+                singleLine = true,
+                monospace = true,
+                modifier = Modifier.width(108.dp)
+            )
+            FortifyTextField(
+                value = statusMsgText,
+                onValueChange = { statusMsgText = it },
+                label = "Status Message",
+                placeholder = "OK",
+                singleLine = true,
+                monospace = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(FortifyUi.rMd),
+            color = FortifyUi.cSurfaceAlt
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { skipServer = !skipServer }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Instant Mock (Skip Server)",
+                        color = FortifyUi.cBone,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = if (skipServer)
+                            "Returns this response immediately without forwarding request"
+                        else
+                            "Forwards request to server, then replaces its response",
+                        color = FortifyUi.cTextDim,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = skipServer, onCheckedChange = { skipServer = it })
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Text(
+            text = "RESPONSE HEADERS",
+            color = FortifyUi.cTextDim,
+            fontSize = 10.sp,
+            fontFamily = FortifyMonoFont,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        OutlinedTextField(
+            value = headersText,
+            onValueChange = { headersText = it },
+            placeholder = {
+                Text(
+                    "Content-Type: application/json",
+                    color = FortifyUi.cTextMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FortifyMonoFont
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 76.dp, max = 130.dp),
+            textStyle = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FortifyMonoFont,
+                fontSize = 11.sp
+            ),
+            shape = RoundedCornerShape(FortifyUi.rMd),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = FortifyUi.cAccent,
+                unfocusedBorderColor = FortifyUi.cBorder,
+                focusedContainerColor = FortifyUi.cConsoleBg,
+                unfocusedContainerColor = FortifyUi.cConsoleBg,
+                focusedTextColor = FortifyUi.cBone,
+                unfocusedTextColor = FortifyUi.cBone,
+                cursorColor = FortifyUi.cAccent
+            )
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Text(
+            text = "RESPONSE BODY",
+            color = FortifyUi.cTextDim,
+            fontSize = 10.sp,
+            fontFamily = FortifyMonoFont,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        OutlinedTextField(
+            value = bodyText,
+            onValueChange = { bodyText = it },
+            placeholder = {
+                Text(
+                    "{\"ok\": true}",
+                    color = FortifyUi.cTextMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FortifyMonoFont
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 130.dp, max = 230.dp),
+            textStyle = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FortifyMonoFont,
+                fontSize = 11.sp
+            ),
+            shape = RoundedCornerShape(FortifyUi.rMd),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = FortifyUi.cAccent,
+                unfocusedBorderColor = FortifyUi.cBorder,
+                focusedContainerColor = FortifyUi.cConsoleBg,
+                unfocusedContainerColor = FortifyUi.cConsoleBg,
+                focusedTextColor = FortifyUi.cBone,
+                unfocusedTextColor = FortifyUi.cBone,
+                cursorColor = FortifyUi.cAccent
+            )
+        )
     }
 }

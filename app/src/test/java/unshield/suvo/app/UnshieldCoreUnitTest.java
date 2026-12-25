@@ -125,4 +125,23 @@ public class UnshieldCoreUnitTest {
         assertFalse(headerText.toLowerCase(java.util.Locale.US).contains("content-encoding"));
         assertTrue(headerText.endsWith("\r\n\r\n"));
     }
+
+    @Test
+    public void mitmResponseRuleMatchesExactPrefixAndWildcard() {
+        MitmProxyEngine.ResponseRule exact = new MitmProxyEngine.ResponseRule(
+                "r1", "Test", "https://t.my.domen/bcz", "GET", true, false,
+                201, "Created", "Content-Type: application/json", "{\"ok\":true}"
+        );
+        assertTrue(exact.matches("GET", "https://t.my.domen/bcz"));
+        assertTrue(exact.matches("GET", "https://t.my.domen/bcz?x=1"));
+        assertFalse(exact.matches("POST", "https://t.my.domen/bcz"));
+        assertFalse(exact.matches("GET", "https://other.example/bcz"));
+
+        MitmProxyEngine.ResponseRule wild = new MitmProxyEngine.ResponseRule(
+                "r2", "Wild", "https://t.my.domen/*/profile", "ANY", true, true,
+                200, "OK", "", "{}"
+        );
+        assertTrue(wild.matches("POST", "https://t.my.domen/v2/profile"));
+        assertFalse(wild.matches("POST", "https://t.my.domen/v2/settings"));
+    }
 }

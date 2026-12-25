@@ -35,6 +35,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -79,12 +81,15 @@ public final class MitmProxyEngine {
     private final Deque<HttpFlow> flows = new ArrayDeque<>(MAX_FLOWS);
     private final Object heldLock = new Object();
     private final LinkedHashMap<Long, HeldResponse> heldResponses = new LinkedHashMap<>();
+    private final Object rulesLock = new Object();
+    private final List<ResponseRule> responseRules = new ArrayList<>();
 
     public interface SocketProtector {
         boolean protect(Socket socket);
     }
 
     private static final String ACTIVE_PROXY_STATE_FILE = "mitm_active_proxy.txt";
+    private static final String RESPONSE_RULES_FILE = "mitm_response_rules.json";
 
     private static final class TunMeta {
         final String dstIp;
@@ -297,9 +302,73 @@ public final class MitmProxyEngine {
         }
     }
 
+
+    public static final class ResponseRule {
+        public final String id;
+        public final String name;
+        public final String urlPattern;
+        public final String method;
+        public final boolean enabled;
+        public final boolean skipServer;
+        public final int statusCode;
+        public final String statusMessage;
+        public final String responseHeaders;
+        public final String responseBody;
+
+        public ResponseRule(
+                String id,
+                String name,
+                String urlPattern,
+                String method,
+                boolean enabled,
+                boolean skipServer,
+                int statusCode,
+                String statusMessage,
+                String responseHeaders,
+                String responseBody
+        ) {
+            this.id = (id == null || id.trim().isEmpty()) ? UUID.randomUUID().toString() : id.trim();
+            this.urlPattern = urlPattern != null ? urlPattern.trim() : "";
+            this.name = (name == null || name.trim().isEmpty()) ? this.urlPattern : name.trim();
+            this.method = (method == null || method.trim().isEmpty()) ? "ANY" : method.trim().toUpperCase(Locale.US);
+            this.enabled = enabled;
+            this.skipServer = skipServer;
+            this.statusCode = (statusCode >= 100 && statusCode <= 599) ? statusCode : 200;
+            this.statusMessage = statusMessage != null ? statusMessage.trim() : "OK";
+            this.responseHeaders = responseHeaders != null ? responseHeaders : "";
+            this.responseBody = responseBody != null ? responseBody : "";
+        }
+
+        public boolean matches(String reqMethod, String fullUrl) {
+            if (!enabled) return false;
+            if (urlPattern.isEmpty()) return false;
+            if (!"ANY".equalsIgnoreCase(method)) {
+                if (reqMethod == null || !method.equalsIgnoreCase(reqMethod.trim())) return false;
+            }
+            String target = fullUrl != null ? fullUrl.trim() : "";
+            if (target.isEmpty()) return false;
+            String pat = urlPattern;
+            if (target.equalsIgnoreCase(pat)) return true;
+            if (pat.contains("*")) {
+                String[] parts = pat.split("\\*", -1);
+                StringBuilder regex = new StringBuilder("(?i)^");
+                for (int i = 0; i < parts.length; i++) {
+                    if (i > 0) regex.append(".*");
+                    regex.append(Pattern.quote(parts[i]));
+                }
+                regex.append("$");
+                try {
+                    if (Pattern.compile(regex.toString()).matcher(target).matches()) return true;
+                } catch (Throwable ignored) {}
+            }
+            return target.toLowerCase(Locale.US).contains(pat.toLowerCase(Locale.US));
+        }
+    }
+
     private MitmProxyEngine(Context context) {
         this.appContext = context.getApplicationContext();
         this.certAuthority = MitmCertAuthority.getInstance(this.appContext);
+        loadResponseRules();
     }
 
     public static MitmProxyEngine getInstance(Context context) {
@@ -454,6 +523,160 @@ public final class MitmProxyEngine {
             hr.latch.countDown();
         }
         revision.incrementAndGet();
+    }
+
+    public List<ResponseRule> getResponseRulesSnapshot() {
+        synchronized (rulesLock) {
+            return new ArrayList<>(responseRules);
+        }
+    }
+
+    public ResponseRule upsertResponseRule(
+            String id,
+            String name,
+            String urlPattern,
+            String method,
+            boolean enabled,
+            boolean skipServer,
+            int statusCode,
+            String statusMessage,
+            String responseHeaders,
+            String responseBody
+    ) {
+        ResponseRule rule = new ResponseRule(
+                id, name, urlPattern, method, enabled, skipServer,
+                statusCode, statusMessage, responseHeaders, responseBody
+        );
+        synchronized (rulesLock) {
+            boolean replaced = false;
+            for (int i = 0; i < responseRules.size(); i++) {
+                if (responseRules.get(i).id.equals(rule.id)) {
+                    responseRules.set(i, rule);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                responseRules.add(0, rule);
+            }
+        }
+        saveResponseRules();
+        revision.incrementAndGet();
+        return rule;
+    }
+
+    public boolean setResponseRuleEnabled(String id, boolean enabled) {
+        if (id == null || id.isEmpty()) return false;
+        boolean changed = false;
+        synchronized (rulesLock) {
+            for (int i = 0; i < responseRules.size(); i++) {
+                ResponseRule cur = responseRules.get(i);
+                if (cur.id.equals(id)) {
+                    responseRules.set(i, new ResponseRule(
+                            cur.id, cur.name, cur.urlPattern, cur.method, enabled, cur.skipServer,
+                            cur.statusCode, cur.statusMessage, cur.responseHeaders, cur.responseBody
+                    ));
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed) {
+            saveResponseRules();
+            revision.incrementAndGet();
+        }
+        return changed;
+    }
+
+    public boolean deleteResponseRule(String id) {
+        if (id == null || id.isEmpty()) return false;
+        boolean removed;
+        synchronized (rulesLock) {
+            removed = responseRules.removeIf(r -> r.id.equals(id));
+        }
+        if (removed) {
+            saveResponseRules();
+            revision.incrementAndGet();
+        }
+        return removed;
+    }
+
+    public ResponseRule findMatchingRule(String method, String fullUrl) {
+        synchronized (rulesLock) {
+            for (ResponseRule r : responseRules) {
+                if (r.matches(method, fullUrl)) {
+                    return r;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void loadResponseRules() {
+        if (appContext == null) return;
+        File f = new File(appContext.getFilesDir(), RESPONSE_RULES_FILE);
+        if (!f.exists() || f.length() == 0) return;
+        try (FileInputStream fis = new FileInputStream(f);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            JSONArray arr = new JSONArray(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+            List<ResponseRule> loaded = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String pat = o.optString("urlPattern", "");
+                if (pat.trim().isEmpty()) continue;
+                loaded.add(new ResponseRule(
+                        o.optString("id", ""),
+                        o.optString("name", pat),
+                        pat,
+                        o.optString("method", "ANY"),
+                        o.optBoolean("enabled", true),
+                        o.optBoolean("skipServer", false),
+                        o.optInt("statusCode", 200),
+                        o.optString("statusMessage", "OK"),
+                        o.optString("responseHeaders", ""),
+                        o.optString("responseBody", "")
+                ));
+            }
+            synchronized (rulesLock) {
+                responseRules.clear();
+                responseRules.addAll(loaded);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void saveResponseRules() {
+        if (appContext == null) return;
+        List<ResponseRule> copy = getResponseRulesSnapshot();
+        JSONArray arr = new JSONArray();
+        for (ResponseRule r : copy) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", r.id);
+                o.put("name", r.name);
+                o.put("urlPattern", r.urlPattern);
+                o.put("method", r.method);
+                o.put("enabled", r.enabled);
+                o.put("skipServer", r.skipServer);
+                o.put("statusCode", r.statusCode);
+                o.put("statusMessage", r.statusMessage);
+                o.put("responseHeaders", r.responseHeaders);
+                o.put("responseBody", r.responseBody);
+                arr.put(o);
+            } catch (Throwable ignored) {}
+        }
+        try {
+            File f = new File(appContext.getFilesDir(), RESPONSE_RULES_FILE);
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write(arr.toString().getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+            }
+        } catch (Throwable ignored) {}
     }
 
     public int getTransparentPort() {
@@ -1017,6 +1240,14 @@ public final class MitmProxyEngine {
 
                 BodyData reqBody = readBody(decIn, reqHead.headers, false);
                 byte[] reqWire = buildRequestBytes(method, path, version, reqHead.headers, reqBody.wireBytes);
+                String tlsFullUrl = buildUrl("https", host, port, path);
+                ResponseRule skipRule = findMatchingRule(method, tlsFullUrl);
+                if (skipRule != null && skipRule.skipServer) {
+                    deliverMockRuleResponse(decOut, "https", method, host, port, path, reqStart, reqWire.length, reqHead, reqBody, skipRule);
+                    String reqConnMock = getHeader(reqHead.headers, "connection").toLowerCase(Locale.US);
+                    if (reqConnMock.contains("close")) break;
+                    continue;
+                }
                 upOut.write(reqWire);
                 upOut.flush();
 
@@ -1273,6 +1504,13 @@ public final class MitmProxyEngine {
         Socket upstream = null;
         try {
             BodyData reqBody = readBody(clientIn, reqHead.headers, false);
+            String plainFullUrl = buildUrl("http", host, port, path);
+            ResponseRule skipRule = findMatchingRule(method, plainFullUrl);
+            if (skipRule != null && skipRule.skipServer) {
+                byte[] reqWireMock = buildRequestBytes(method, path, version, reqHead.headers, reqBody.wireBytes);
+                deliverMockRuleResponse(clientOut, "http", method, host, port, path, reqStart, reqWireMock.length, reqHead, reqBody, skipRule);
+                return;
+            }
             upstream = new Socket(Proxy.NO_PROXY);
             protectSocket(upstream);
             String dialHost = (fallbackConnectHost != null && !fallbackConnectHost.isEmpty()) ? fallbackConnectHost : host;
@@ -1327,6 +1565,77 @@ public final class MitmProxyEngine {
         }
     }
 
+    private void deliverMockRuleResponse(
+            OutputStream clientOut,
+            String scheme,
+            String method,
+            String host,
+            int port,
+            String path,
+            long reqStart,
+            long reqWireLen,
+            HeaderBlock reqHead,
+            BodyData reqBody,
+            ResponseRule rule
+    ) throws IOException {
+        String fullUrl = buildUrl(scheme, host, port, path);
+        String reqCt = getHeader(reqHead.headers, "content-type");
+        String reqCe = getHeader(reqHead.headers, "content-encoding");
+        String reqBodyPreview = formatBodyPreview(reqBody.decodedBytes, reqCt, reqCe);
+
+        boolean bodyless = "HEAD".equals(method)
+                || rule.statusCode == 204
+                || rule.statusCode == 304
+                || (rule.statusCode >= 100 && rule.statusCode < 200);
+        byte[] bodyBytes = bodyless ? new byte[0] : rule.responseBody.getBytes(StandardCharsets.UTF_8);
+        Map<String, String> parsedHeaders = parseHeadersText(rule.responseHeaders);
+        if (getHeader(parsedHeaders, "content-type").isEmpty() && !bodyless) {
+            parsedHeaders.put("Content-Type", "application/json; charset=utf-8");
+        }
+        Map<String, String> normalizedHeaders = normalizeEditedTextHeaders(parsedHeaders, bodyBytes.length, bodyless);
+        byte[] headBytes = buildEditedResponseHeaderBytes(
+                "HTTP/1.1",
+                rule.statusCode,
+                rule.statusMessage,
+                normalizedHeaders,
+                bodyBytes.length,
+                bodyless,
+                true
+        );
+        clientOut.write(headBytes);
+        if (bodyBytes.length > 0) {
+            clientOut.write(bodyBytes);
+        }
+        clientOut.flush();
+
+        long elapsed = Math.max(1L, System.currentTimeMillis() - reqStart);
+        String respCt = getHeader(normalizedHeaders, "content-type");
+        addFlow(new HttpFlow(
+                flowIdSeq.getAndIncrement(),
+                reqStart,
+                scheme,
+                method,
+                host,
+                port,
+                path,
+                fullUrl,
+                rule.statusCode,
+                rule.statusMessage,
+                respCt,
+                elapsed,
+                reqWireLen,
+                headBytes.length + bodyBytes.length,
+                true,
+                "",
+                reqHead.headers,
+                normalizedHeaders,
+                reqBodyPreview,
+                rule.responseBody,
+                false,
+                true
+        ));
+    }
+
     private boolean deliverResponseAndRecord(
             OutputStream clientOut,
             String scheme,
@@ -1352,6 +1661,65 @@ public final class MitmProxyEngine {
         String respBodyPreview = formatBodyPreview(respBody.decodedBytes, respCt, respCe);
 
         long flowId = flowIdSeq.getAndIncrement();
+        ResponseRule matchedRule = findMatchingRule(method, fullUrl);
+        if (matchedRule != null) {
+            boolean ruleBodyless = "HEAD".equals(method)
+                    || matchedRule.statusCode == 204
+                    || matchedRule.statusCode == 304
+                    || (matchedRule.statusCode >= 100 && matchedRule.statusCode < 200);
+            byte[] ruleBodyBytes = ruleBodyless
+                    ? new byte[0]
+                    : matchedRule.responseBody.getBytes(StandardCharsets.UTF_8);
+            Map<String, String> baseHeaders = matchedRule.responseHeaders.trim().isEmpty()
+                    ? new LinkedHashMap<>(respHead.headers)
+                    : parseHeadersText(matchedRule.responseHeaders);
+            Map<String, String> normalizedHeaders = normalizeEditedTextHeaders(
+                    baseHeaders, ruleBodyBytes.length, ruleBodyless
+            );
+            byte[] ruleHeadBytes = buildEditedResponseHeaderBytes(
+                    parseHttpVersion(respHead.startLine),
+                    matchedRule.statusCode,
+                    matchedRule.statusMessage,
+                    normalizedHeaders,
+                    ruleBodyBytes.length,
+                    ruleBodyless,
+                    true
+            );
+            clientOut.write(ruleHeadBytes);
+            if (ruleBodyBytes.length > 0) {
+                clientOut.write(ruleBodyBytes);
+            }
+            clientOut.flush();
+
+            long elapsed = Math.max(1L, System.currentTimeMillis() - reqStart);
+            String ruleCt = getHeader(normalizedHeaders, "content-type");
+            addFlow(new HttpFlow(
+                    flowId,
+                    reqStart,
+                    scheme,
+                    method,
+                    host,
+                    port,
+                    path,
+                    fullUrl,
+                    matchedRule.statusCode,
+                    matchedRule.statusMessage,
+                    ruleCt,
+                    elapsed,
+                    reqWireLen,
+                    ruleHeadBytes.length + ruleBodyBytes.length,
+                    true,
+                    "",
+                    reqHead.headers,
+                    normalizedHeaders,
+                    reqBodyPreview,
+                    matchedRule.responseBody,
+                    false,
+                    true
+            ));
+            return true;
+        }
+
         boolean shouldHold = holdResponses
                 && running.get()
                 && statusCode != 101
